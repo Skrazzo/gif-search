@@ -5,11 +5,11 @@ _default:
 setup: 
     uv sync
 
-# Install git-check globally
+# Install gif-search globally
 install: setup
     uv tool install . --force
 
-# Uninstall git-check
+# Uninstall gif-search
 uninstall:
     uv tool uninstall gif-search
 
