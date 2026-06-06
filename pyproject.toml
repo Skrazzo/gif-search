@@ -1,7 +1,11 @@
 [project]
 name = "gif-search"
 version = "0.1.0"
-description = "Add your description here"
+description = "Searches gifs and copies selected gifs to clipboard"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = []
+
+[project.scripts]
+# gif_searcher <- module, main <- file :main <- function
+gif = "gif_searcher.main:main"
