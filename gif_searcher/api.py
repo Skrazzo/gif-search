@@ -16,7 +16,6 @@ class GifResult:
     thumb_w: int
     thumb_h: int
     gif_url: str  # full-size gif (copied / downloaded on demand)
-    share_url: str  # giphy.com page url
 
 
 def build_search_url(query: str, api_key: str, limit: int = DEFAULT_LIMIT) -> str:
@@ -46,7 +45,6 @@ def parse_search_response(raw: bytes) -> list[GifResult]:
                 thumb_w=int(thumb["width"]),
                 thumb_h=int(thumb["height"]),
                 gif_url=full["url"],
-                share_url=item.get("url", full["url"]),
             )
         )
     return results

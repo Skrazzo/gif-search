@@ -40,7 +40,6 @@ class GifSearchApp(QWidget):
         self.grid = GifGrid(self)
         self.grid.copy_requested.connect(self._on_copy_requested)
         self.grid.search_focus_requested.connect(self._focus_search)
-        self.grid.quit_requested.connect(self.close)
 
         self.hints = QLabel(HINTS, self)
         self.hints.setObjectName("hints")
@@ -82,10 +81,10 @@ class GifSearchApp(QWidget):
             self._set_status("No results.")
             return
         self._set_status(HINTS)
-        cells = self.grid.set_results(results)
+        self.grid.set_results(
+            results, lambda url, on_data: self._download(url, generation, on_data)
+        )
         self.grid.setFocus()
-        for cell in cells:
-            self._download(cell.result.thumb_url, generation, cell.set_data)
 
     def _download(self, url: str, generation: int, on_data) -> None:
         reply = self.nam.get(QNetworkRequest(QUrl(url)))

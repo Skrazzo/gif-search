@@ -4,21 +4,24 @@ back to QClipboard."""
 
 import shutil
 import subprocess
+from functools import cache
 
 
+@cache
 def have_wl_copy() -> bool:
     return shutil.which("wl-copy") is not None
 
 
-def copy_text(text: str) -> bool:
+def _wl_copy(args: list[str], data: bytes | None = None) -> bool:
     if not have_wl_copy():
         return False
-    subprocess.run(["wl-copy", "--", text], check=True)
+    subprocess.run(["wl-copy", *args], input=data, check=True)
     return True
+
+
+def copy_text(text: str) -> bool:
+    return _wl_copy(["--", text])
 
 
 def copy_gif_data(data: bytes) -> bool:
-    if not have_wl_copy():
-        return False
-    subprocess.run(["wl-copy", "-t", "image/gif"], input=data, check=True)
-    return True
+    return _wl_copy(["-t", "image/gif"], data)

@@ -39,6 +39,12 @@ class GifCell(QLabel):
         )
         self.setMovie(self._movie)
         self._movie.start()
+        self.set_animated(not self.visibleRegion().isEmpty())
+
+    def set_animated(self, animated: bool) -> None:
+        # off-screen cells pause their movie — 30 live gif decoders is real CPU
+        if self._movie:
+            self._movie.setPaused(not animated)
 
     def set_selected(self, selected: bool) -> None:
         border = "#89b4fa" if selected else "transparent"
@@ -51,7 +57,6 @@ class GifCell(QLabel):
 class GifGrid(QScrollArea):
     copy_requested = Signal(GifResult, bool)  # (result, copy_file_data)
     search_focus_requested = Signal()
-    quit_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -66,8 +71,11 @@ class GifGrid(QScrollArea):
         self.setWidgetResizable(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.verticalScrollBar().valueChanged.connect(self._update_animations)
 
-    def set_results(self, results: list[GifResult]) -> list[GifCell]:
+    def set_results(self, results: list[GifResult], fetch) -> None:
+        """Rebuild the grid. fetch(url, on_data) is the caller's async downloader;
+        the grid drives its own cell population."""
         for cell in self.cells:
             self._layout.removeWidget(cell)
             cell.deleteLater()
@@ -76,14 +84,18 @@ class GifGrid(QScrollArea):
             cell = GifCell(result)
             self._layout.addWidget(cell, i // COLS, i % COLS)
             self.cells.append(cell)
+            fetch(result.thumb_url, cell.set_data)
         self.selected = 0
         self._update_selection()
-        return self.cells
 
     def current(self) -> GifResult | None:
         if not self.cells:
             return None
         return self.cells[self.selected].result
+
+    def _update_animations(self) -> None:
+        for cell in self.cells:
+            cell.set_animated(not cell.visibleRegion().isEmpty())
 
     def _update_selection(self) -> None:
         for i, cell in enumerate(self.cells):
@@ -114,7 +126,6 @@ class GifGrid(QScrollArea):
                 self.copy_requested.emit(result, shift)
         elif key == Qt.Key.Key_Slash:
             self.search_focus_requested.emit()
-        elif key == Qt.Key.Key_Escape:
-            self.quit_requested.emit()
         else:
+            # Escape included: propagates to the window, which owns quit
             super().keyPressEvent(event)
