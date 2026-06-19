@@ -55,7 +55,7 @@ class GifCell(QLabel):
 
 
 class GifGrid(QScrollArea):
-    copy_requested = Signal(GifResult, bool)  # (result, copy_file_data)
+    copy_requested = Signal(GifResult)
     search_focus_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
@@ -111,7 +111,6 @@ class GifGrid(QScrollArea):
 
     def keyPressEvent(self, event) -> None:
         key = event.key()
-        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         if key in (Qt.Key.Key_H, Qt.Key.Key_Left):
             self._move(-1)
         elif key in (Qt.Key.Key_L, Qt.Key.Key_Right):
@@ -123,7 +122,7 @@ class GifGrid(QScrollArea):
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             result = self.current()
             if result:
-                self.copy_requested.emit(result, shift)
+                self.copy_requested.emit(result)
         elif key == Qt.Key.Key_Slash:
             self.search_focus_requested.emit()
         else:

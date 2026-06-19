@@ -1,15 +1,14 @@
 """Main window: search box on top, gif grid below, hint bar at the bottom."""
 
 from PySide6.QtCore import QTimer, QUrl, Qt
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from gif_searcher import clipboard
+from gif_searcher import cache, clipboard
 from gif_searcher.api import GifResult, build_search_url, parse_search_response
 from gif_searcher.ui.grid import GifGrid
 
-HINTS = "hjkl/arrows move · Enter copy URL · Shift+Enter copy GIF · / search · Esc quit"
+HINTS = "hjkl/arrows move · Enter copy GIF · / search · Esc quit"
 
 STYLE = """
 QWidget { background: #1e1e2e; color: #cdd6f4; font-size: 14px; }
@@ -54,7 +53,16 @@ class GifSearchApp(QWidget):
             self.search_box.setText(initial_query)
             self._on_search_submitted()
         else:
+            self._show_cached()
+
+    def _show_cached(self) -> None:
+        results = cache.load_cached()
+        if not results:
             self.search_box.setFocus()
+            return
+        self.grid.set_results(results, self._fetch)
+        self.grid.setFocus()
+        self._set_status(f"{len(results)} cached gifs · / to search")
 
     # ----- search -----
 
@@ -81,10 +89,13 @@ class GifSearchApp(QWidget):
             self._set_status("No results.")
             return
         self._set_status(HINTS)
-        self.grid.set_results(
-            results, lambda url, on_data: self._download(url, generation, on_data)
-        )
+        self.grid.set_results(results, self._fetch)
         self.grid.setFocus()
+
+    def _fetch(self, url: str, on_data) -> None:
+        """Async download for the grid. Serves both Giphy urls and cached file://
+        urls; tagged with the live generation so stale searches are dropped."""
+        self._download(url, self._search_generation, on_data)
 
     def _download(self, url: str, generation: int, on_data) -> None:
         reply = self.nam.get(QNetworkRequest(QUrl(url)))
@@ -100,17 +111,18 @@ class GifSearchApp(QWidget):
 
     # ----- copy -----
 
-    def _on_copy_requested(self, result: GifResult, copy_file_data: bool) -> None:
-        if copy_file_data:
-            self._set_status("Downloading GIF…")
-            self._download(result.gif_url, self._search_generation, self._copy_data)
-        else:
-            if not clipboard.copy_text(result.gif_url):
-                QGuiApplication.clipboard().setText(result.gif_url)
-            self._copied("URL copied")
+    def _on_copy_requested(self, result: GifResult) -> None:
+        self._set_status("Copying GIF…")
+        self._download(
+            result.gif_url,
+            self._search_generation,
+            lambda data: self._save_and_copy(result, data),
+        )
 
-    def _copy_data(self, data: bytes) -> None:
-        if not clipboard.copy_gif_data(data):
+    def _save_and_copy(self, result: GifResult, data: bytes) -> None:
+        # persist to cache (and bump to front); cached gifs just rewrite the same file
+        cache.save(result, data)
+        if not clipboard.copy_file(cache.gif_path(result.id)):
             self._set_status("wl-copy not found — install wl-clipboard")
             return
         self._copied("GIF copied")

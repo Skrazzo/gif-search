@@ -1,10 +1,10 @@
-"""Clipboard helpers. Prefers wl-copy (daemonizes, so clipboard survives app exit
-on Wayland). Returns False when wl-copy is unavailable so the caller can fall
-back to QClipboard."""
+"""Clipboard helpers. Uses wl-copy (daemonizes, so clipboard survives app exit
+on Wayland). Returns False when wl-copy is unavailable so the caller can warn."""
 
 import shutil
 import subprocess
 from functools import cache
+from pathlib import Path
 
 
 @cache
@@ -19,9 +19,10 @@ def _wl_copy(args: list[str], data: bytes | None = None) -> bool:
     return True
 
 
-def copy_text(text: str) -> bool:
-    return _wl_copy(["--", text])
-
-
-def copy_gif_data(data: bytes) -> bool:
-    return _wl_copy(["-t", "image/gif"], data)
+def copy_file(path: Path) -> bool:
+    """Copy a file *reference* (not its bytes) as text/uri-list. Web apps like
+    Element surface this as clipboardData.files on paste and upload the real
+    animated gif — raw image/gif clipboard bytes are stripped to a PNG frame by
+    the browser, so a file reference is the only way to keep the animation."""
+    uri = path.as_uri() + "\r\n"
+    return _wl_copy(["-t", "text/uri-list"], uri.encode())
