@@ -4,6 +4,8 @@ preserves recency order (most-recent first) plus the metadata the grid needs to
 render a bare .gif (description, thumb dimensions)."""
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
@@ -12,6 +14,31 @@ from gif_searcher.api import GifResult
 
 CACHE_DIR = Path.home() / ".cache" / "gif-search"
 MANIFEST = CACHE_DIR / "manifest.json"
+
+# Gifs over this size get re-encoded (ImageMagick): capped width + reduced
+# palette. Small gifs are saved untouched.
+COMPRESS_THRESHOLD = 500 * 1024
+MAX_WIDTH = 380
+COLORS = 128
+
+
+def _compress(data: bytes) -> bytes:
+    """Shrink a large gif via ImageMagick. Falls back to the original bytes if
+    magick is missing, errors, or somehow produces a bigger/empty file."""
+    if len(data) <= COMPRESS_THRESHOLD or shutil.which("magick") is None:
+        return data
+    try:
+        out = subprocess.run(
+            # -coalesce before -resize is required for animated gifs;
+            # 380x> only shrinks wider gifs, never upscales.
+            ["magick", "gif:-", "-coalesce", "-resize", f"{MAX_WIDTH}x>",
+             "-dither", "None", "-colors", str(COLORS), "-fuzz", "5%",
+             "-layers", "Optimize", "gif:-"],
+            input=data, capture_output=True, check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, OSError):
+        return data
+    return out if out and len(out) < len(data) else data
 
 
 def gif_path(gif_id: str) -> Path:
@@ -29,10 +56,13 @@ def _read_manifest() -> list[dict]:
 
 
 def save(result: GifResult, data: bytes) -> None:
-    """Write gif bytes to disk and bump it to the front of the manifest.
-    Idempotent: re-copying a cached gif rewrites the same file and moves it first."""
+    """Cache the gif and bump it to the front of the manifest. Compression only
+    runs on first copy — an already-cached file is left untouched so re-copying
+    never re-degrades it."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    gif_path(result.id).write_bytes(data)
+    path = gif_path(result.id)
+    if not path.exists():
+        path.write_bytes(_compress(data))
 
     entries = [e for e in _read_manifest() if e.get("id") != result.id]
     entries.insert(
