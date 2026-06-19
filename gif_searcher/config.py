@@ -11,8 +11,11 @@ def get_api_key() -> str | None:
     if key:
         return key
     if CONFIG_PATH.exists():
-        with open(CONFIG_PATH, "rb") as f:
-            return tomllib.load(f).get("api_key")
+        try:
+            with open(CONFIG_PATH, "rb") as f:
+                return tomllib.load(f).get("api_key")
+        except (tomllib.TOMLDecodeError, OSError):
+            return None
     return None
 
 

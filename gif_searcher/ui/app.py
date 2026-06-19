@@ -97,7 +97,7 @@ class GifSearchApp(QWidget):
         urls; tagged with the live generation so stale searches are dropped."""
         self._download(url, self._search_generation, on_data)
 
-    def _download(self, url: str, generation: int, on_data) -> None:
+    def _download(self, url: str, generation: int, on_data, on_error=None) -> None:
         reply = self.nam.get(QNetworkRequest(QUrl(url)))
 
         def finished() -> None:
@@ -106,6 +106,8 @@ class GifSearchApp(QWidget):
                 return
             if reply.error() == QNetworkReply.NetworkError.NoError:
                 on_data(bytes(reply.readAll().data()))
+            elif on_error is not None:
+                on_error(reply.errorString())
 
         reply.finished.connect(finished)
 
@@ -117,6 +119,7 @@ class GifSearchApp(QWidget):
             result.gif_url,
             self._search_generation,
             lambda data: self._save_and_copy(result, data),
+            on_error=lambda err: self._set_status(f"Copy failed: {err}"),
         )
 
     def _save_and_copy(self, result: GifResult, data: bytes) -> None:

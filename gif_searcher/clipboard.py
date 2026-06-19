@@ -15,7 +15,10 @@ def have_wl_copy() -> bool:
 def _wl_copy(args: list[str], data: bytes | None = None) -> bool:
     if not have_wl_copy():
         return False
-    subprocess.run(["wl-copy", *args], input=data, check=True)
+    try:
+        subprocess.run(["wl-copy", *args], input=data, check=True)
+    except (subprocess.CalledProcessError, OSError):
+        return False
     return True
 
 

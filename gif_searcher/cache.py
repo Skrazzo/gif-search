@@ -4,6 +4,7 @@ preserves recency order (most-recent first) plus the metadata the grid needs to
 render a bare .gif (description, thumb dimensions)."""
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -34,9 +35,9 @@ def _compress(data: bytes) -> bytes:
             ["magick", "gif:-", "-coalesce", "-resize", f"{MAX_WIDTH}x>",
              "-dither", "None", "-colors", str(COLORS), "-fuzz", "5%",
              "-layers", "Optimize", "gif:-"],
-            input=data, capture_output=True, check=True,
+            input=data, capture_output=True, check=True, timeout=15,
         ).stdout
-    except (subprocess.CalledProcessError, OSError):
+    except (subprocess.CalledProcessError, OSError, subprocess.TimeoutExpired):
         return data
     return out if out and len(out) < len(data) else data
 
@@ -74,7 +75,10 @@ def save(result: GifResult, data: bytes) -> None:
             "thumb_h": result.thumb_h,
         },
     )
-    MANIFEST.write_text(json.dumps(entries))
+    # atomic write so a crash mid-write can't truncate (and wipe) the manifest
+    tmp = MANIFEST.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(entries))
+    os.replace(tmp, MANIFEST)
 
 
 def load_cached() -> list[GifResult]:
