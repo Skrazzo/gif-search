@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
+from PySide6.QtGui import QImageReader
 
 from gif_searcher.api import GifResult
 
@@ -56,9 +57,17 @@ def _read_manifest() -> list[dict]:
         return []
 
 
+def _write_manifest(entries: list[dict]) -> None:
+    # atomic write so a crash mid-write can't truncate (and wipe) the manifest
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = MANIFEST.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(entries))
+    os.replace(tmp, MANIFEST)
+
+
 def save(result: GifResult, data: bytes) -> None:
     """Cache the gif and bump it to the front of the manifest. Compression only
-    runs on first copy — an already-cached file is left untouched so re-copying
+    runs on first copy. An already-cached file is left untouched so re-copying
     never re-degrades it."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     path = gif_path(result.id)
@@ -75,10 +84,35 @@ def save(result: GifResult, data: bytes) -> None:
             "thumb_h": result.thumb_h,
         },
     )
-    # atomic write so a crash mid-write can't truncate (and wipe) the manifest
-    tmp = MANIFEST.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(entries))
-    os.replace(tmp, MANIFEST)
+    _write_manifest(entries)
+
+
+def sync_manifest(on_progress=None) -> None:
+    """Manifest-register cache .gifs that lack an entry, newest first."""
+    entries = _read_manifest()
+    known = {e.get("id") for e in entries}
+    fresh = [p for p in CACHE_DIR.glob("*.gif") if p.stem not in known]
+    new = []
+    for i, path in enumerate(fresh):
+        if on_progress:
+            on_progress(i, len(fresh))
+        gid = path.stem
+        data = path.read_bytes()
+        compressed = _compress(data)
+        if compressed is not data and len(compressed) < len(data):
+            path.write_bytes(compressed)
+        size = QImageReader(str(path)).size()
+        new.append({
+            "id": gid,
+            "description": gid,
+            "thumb_w": size.width() if size.isValid() else 200,
+            "thumb_h": size.height() if size.isValid() else 200,
+            "_mtime": path.stat().st_mtime,
+        })
+    if not new:
+        return
+    new.sort(key=lambda e: e.pop("_mtime"), reverse=True)
+    _write_manifest(new + entries)
 
 
 def load_cached() -> list[GifResult]:

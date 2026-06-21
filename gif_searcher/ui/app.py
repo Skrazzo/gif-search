@@ -1,14 +1,15 @@
 """Main window: search box on top, gif grid below, hint bar at the bottom."""
 
-from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtCore import QProcess, QTimer, QUrl, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
-from PySide6.QtWidgets import QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from gif_searcher import cache, clipboard
 from gif_searcher.api import GifResult, build_search_url, parse_search_response
 from gif_searcher.ui.grid import GifGrid
 
-HINTS = "hjkl/arrows move · Enter copy GIF · / search · Esc quit"
+HINTS = "hjkl/arrows move · Enter copy · / search · Ctrl+I import · Esc quit"
 
 STYLE = """
 QWidget { background: #1e1e2e; color: #cdd6f4; font-size: 14px; }
@@ -42,6 +43,9 @@ class GifSearchApp(QWidget):
 
         self.hints = QLabel(HINTS, self)
         self.hints.setObjectName("hints")
+
+        self._import_proc: QProcess | None = None
+        QShortcut(QKeySequence("Ctrl+I"), self, self._open_import)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 4)
@@ -134,6 +138,33 @@ class GifSearchApp(QWidget):
         self._set_status(message)
         # tiny delay so the QClipboard fallback can hand off before exit
         QTimer.singleShot(150, self.close)
+
+    # ----- import -----
+
+    def _open_import(self) -> None:
+        if self._import_proc is not None:  # one import window at a time
+            return
+        cache.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        d = str(cache.CACHE_DIR)
+        self._import_proc = QProcess(self)
+        self._import_proc.finished.connect(self._on_import_done)
+        self._import_proc.errorOccurred.connect(self._on_import_error)
+        self._import_proc.start("kitty", ["-d", d, "yazi", d])
+        self._set_status("Import window open. Close it when done.")
+
+    def _on_import_done(self) -> None:
+        self._import_proc = None
+        cache.sync_manifest(self._import_progress)
+        self._show_cached()
+
+    def _import_progress(self, done: int, total: int) -> None:
+        self._set_status(f"Processing imported gifs… {done + 1}/{total}")
+        # blocking compress loop owns the thread; force the repaint
+        QApplication.processEvents()
+
+    def _on_import_error(self, _err) -> None:
+        self._import_proc = None
+        self._set_status("Could not launch kitty. Is it installed?")
 
     # ----- misc -----
 
