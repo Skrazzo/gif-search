@@ -1,11 +1,13 @@
-"""Giphy API — pure functions, no networking. UI layer does the I/O."""
+"""Klipy API — pure functions, no networking. UI layer does the I/O."""
 
 import json
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
-SEARCH_ENDPOINT = "https://api.giphy.com/v1/gifs/search"
-DEFAULT_LIMIT = 30
+SEARCH_ENDPOINT = "https://api.klipy.com/api/v1/{api_key}/gifs/search"
+DEFAULT_PER_PAGE = 24
+THUMB_SIZE = "sm"  # smallest GIF preview that still looks good in the grid
+FULL_SIZE = "hd"   # highest-quality GIF for copying
 
 
 @dataclass(frozen=True)
@@ -18,28 +20,42 @@ class GifResult:
     gif_url: str  # full-size gif (copied / downloaded on demand)
 
 
-def build_search_url(query: str, api_key: str, limit: int = DEFAULT_LIMIT) -> str:
+def build_search_url(
+    query: str,
+    api_key: str,
+    per_page: int = DEFAULT_PER_PAGE,
+    page: int = 1,
+) -> str:
     params = {
-        "api_key": api_key,
         "q": query,
-        "limit": limit,
-        "rating": "pg-13",
+        "per_page": per_page,
+        "page": page,
     }
-    return f"{SEARCH_ENDPOINT}?{urlencode(params)}"
+    base = SEARCH_ENDPOINT.format(api_key=quote(api_key, safe=""))
+    return f"{base}?{urlencode(params)}"
+
+
+def _gif_variant(files: dict, size: str) -> dict | None:
+    """Return the GIF entry for a given size bucket, or None."""
+    return files.get(size, {}).get("gif")
 
 
 def parse_search_response(raw: bytes) -> list[GifResult]:
     data = json.loads(raw)
+    # Klipy wraps the payload in { "result": true, "data": { "data": [...] } }
+    payload = data.get("data", {})
     results = []
-    for item in data.get("data", []):
-        images = item.get("images", {})
-        thumb = images.get("fixed_width")  # 200px wide, animated
-        full = images.get("original")
+    for item in payload.get("data", []):
+        if item.get("type") != "gif":
+            continue
+        files = item.get("file", {})
+        thumb = _gif_variant(files, THUMB_SIZE)
+        full = _gif_variant(files, FULL_SIZE)
         if not thumb or not full or not thumb.get("url"):
             continue
         results.append(
             GifResult(
-                id=item["id"],
+                id=str(item["id"]),
                 description=item.get("title", ""),
                 thumb_url=thumb["url"],
                 thumb_w=int(thumb["width"]),

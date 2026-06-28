@@ -6,8 +6,8 @@ CONFIG_PATH = Path.home() / ".config" / "gif-search" / "config.toml"
 
 
 def get_api_key() -> str | None:
-    """Giphy API key from GIPHY_API_KEY env var, or ~/.config/gif-search/config.toml."""
-    key = os.environ.get("GIPHY_API_KEY")
+    """Klipy API key from KLIPY_API_KEY env var, or ~/.config/gif-search/config.toml."""
+    key = os.environ.get("KLIPY_API_KEY")
     if key:
         return key
     if CONFIG_PATH.exists():
@@ -20,15 +20,15 @@ def get_api_key() -> str | None:
 
 
 NO_KEY_HELP = f"""\
-No Giphy API key found.
+No Klipy API key found.
 
-Get one (free, instant):
-  1. Go to https://developers.giphy.com/dashboard/
+Get one (free):
+  1. Go to https://partner.klipy.com/api-keys
   2. Create an account / log in
-  3. Create App -> choose "API" -> key is shown immediately
+  3. Add a platform -> copy the API key
 
 Then either:
-  export GIPHY_API_KEY=your-key
+  export KLIPY_API_KEY=your-key
 or create {CONFIG_PATH} with:
   api_key = "your-key"
 """

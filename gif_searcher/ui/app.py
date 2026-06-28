@@ -78,7 +78,9 @@ class GifSearchApp(QWidget):
         generation = self._search_generation
         self._set_status(f"Searching “{query}”…")
         url = build_search_url(query, self.api_key)
-        reply = self.nam.get(QNetworkRequest(QUrl(url)))
+        req = QNetworkRequest(QUrl(url))
+        req.setHeader(QNetworkRequest.UserAgentHeader, "gif-search/0.1.0")
+        reply = self.nam.get(req)
         reply.finished.connect(lambda: self._on_search_done(reply, generation))
 
     def _on_search_done(self, reply: QNetworkReply, generation: int) -> None:
@@ -102,7 +104,9 @@ class GifSearchApp(QWidget):
         self._download(url, self._search_generation, on_data)
 
     def _download(self, url: str, generation: int, on_data, on_error=None) -> None:
-        reply = self.nam.get(QNetworkRequest(QUrl(url)))
+        req = QNetworkRequest(QUrl(url))
+        req.setHeader(QNetworkRequest.UserAgentHeader, "gif-search/0.1.0")
+        reply = self.nam.get(req)
 
         def finished() -> None:
             reply.deleteLater()
