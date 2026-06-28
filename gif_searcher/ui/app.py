@@ -23,11 +23,18 @@ QLabel#hints { color: #6c7086; font-size: 12px; padding: 4px; }
 
 
 class GifSearchApp(QWidget):
-    def __init__(self, api_key: str, initial_query: str = ""):
+    def __init__(self, api_key: str, per_page: int, initial_query: str = ""):
         super().__init__()
         self.api_key = api_key
+        self.per_page = per_page
         self.nam = QNetworkAccessManager(self)
         self._search_generation = 0  # ignores stale replies from older searches
+
+        # pagination state
+        self._current_query: str = ""
+        self._current_page: int = 1
+        self._has_more: bool = True
+        self._loading: bool = False
 
         self.setWindowTitle("gif-search")
         self.resize(1040, 720)
@@ -40,6 +47,7 @@ class GifSearchApp(QWidget):
         self.grid = GifGrid(self)
         self.grid.copy_requested.connect(self._on_copy_requested)
         self.grid.search_focus_requested.connect(self._focus_search)
+        self.grid.verticalScrollBar().valueChanged.connect(self._on_scroll)
 
         self.hints = QLabel(HINTS, self)
         self.hints.setObjectName("hints")
@@ -64,6 +72,10 @@ class GifSearchApp(QWidget):
         if not results:
             self.search_box.setFocus()
             return
+        self._current_query = ""
+        self._current_page = 1
+        self._has_more = False
+        self._loading = False
         self.grid.set_results(results, self._fetch)
         self.grid.setFocus()
         self._set_status(f"{len(results)} cached gifs · / to search")
@@ -75,16 +87,33 @@ class GifSearchApp(QWidget):
         if not query:
             return
         self._search_generation += 1
-        generation = self._search_generation
-        self._set_status(f"Searching “{query}”…")
-        url = build_search_url(query, self.api_key)
+        self._current_query = query
+        self._current_page = 1
+        self._has_more = True
+        self._loading = False
+        self._load_page(1)
+
+    def _load_page(self, page: int) -> None:
+        if self._loading:
+            return
+        self._loading = True
+        self._current_page = page
+        if page == 1:
+            self._set_status(f"Searching “{self._current_query}”…")
+        else:
+            self._set_status("Loading more gifs…")
+        url = build_search_url(
+            self._current_query, self.api_key, per_page=self.per_page, page=page
+        )
         req = QNetworkRequest(QUrl(url))
         req.setHeader(QNetworkRequest.UserAgentHeader, "gif-search/0.1.0")
         reply = self.nam.get(req)
-        reply.finished.connect(lambda: self._on_search_done(reply, generation))
+        generation = self._search_generation
+        reply.finished.connect(lambda: self._on_page_done(reply, generation, page))
 
-    def _on_search_done(self, reply: QNetworkReply, generation: int) -> None:
+    def _on_page_done(self, reply: QNetworkReply, generation: int, page: int) -> None:
         reply.deleteLater()
+        self._loading = False
         if generation != self._search_generation:
             return
         if reply.error() != QNetworkReply.NetworkError.NoError:
@@ -92,11 +121,33 @@ class GifSearchApp(QWidget):
             return
         results = parse_search_response(bytes(reply.readAll().data()))
         if not results:
-            self._set_status("No results.")
+            if page == 1:
+                self._set_status("No results.")
+            else:
+                self._has_more = False
+                self._set_status(HINTS)
             return
+
+        if page == 1:
+            self.grid.set_results(results, self._fetch)
+            self.grid.setFocus()
+        else:
+            self.grid.append_results(results, self._fetch)
+
+        self._has_more = len(results) >= self.per_page
         self._set_status(HINTS)
-        self.grid.set_results(results, self._fetch)
-        self.grid.setFocus()
+        # Defer so the layout has a chance to figure out visibility before
+        # deciding whether the newly added last row is already on screen.
+        QTimer.singleShot(0, self._maybe_load_more)
+
+    def _on_scroll(self) -> None:
+        self._maybe_load_more()
+
+    def _maybe_load_more(self) -> None:
+        if self._loading or not self._has_more:
+            return
+        if self.grid.is_last_row_visible():
+            self._load_page(self._current_page + 1)
 
     def _fetch(self, url: str, on_data) -> None:
         """Async download for the grid. Serves both Giphy urls and cached file://

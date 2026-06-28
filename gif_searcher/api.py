@@ -4,8 +4,9 @@ import json
 from dataclasses import dataclass
 from urllib.parse import quote, urlencode
 
+from gif_searcher.config import DEFAULT_PER_PAGE
+
 SEARCH_ENDPOINT = "https://api.klipy.com/api/v1/{api_key}/gifs/search"
-DEFAULT_PER_PAGE = 24
 THUMB_SIZE = "sm"  # smallest GIF preview that still looks good in the grid
 FULL_SIZE = "hd"   # highest-quality GIF for copying
 

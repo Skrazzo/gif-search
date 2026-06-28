@@ -80,13 +80,36 @@ class GifGrid(QScrollArea):
             self._layout.removeWidget(cell)
             cell.deleteLater()
         self.cells = []
-        for i, result in enumerate(results):
-            cell = GifCell(result)
-            self._layout.addWidget(cell, i // COLS, i % COLS)
-            self.cells.append(cell)
-            fetch(result.thumb_url, cell.set_data)
+        self._append(results, fetch)
         self.selected = 0
         self._update_selection()
+
+    def append_results(self, results: list[GifResult], fetch) -> None:
+        """Add more results at the end of the grid without clearing it."""
+        had_cells = bool(self.cells)
+        self._append(results, fetch)
+        if not had_cells:
+            self.selected = 0
+            self._update_selection()
+
+    def _append(self, results: list[GifResult], fetch) -> None:
+        start = len(self.cells)
+        for i, result in enumerate(results):
+            cell = GifCell(result)
+            index = start + i
+            self._layout.addWidget(cell, index // COLS, index % COLS)
+            self.cells.append(cell)
+            fetch(result.thumb_url, cell.set_data)
+
+    def is_last_row_visible(self) -> bool:
+        """True when any cell in the bottom row is currently on screen."""
+        if not self.cells:
+            return False
+        last_row = (len(self.cells) - 1) // COLS
+        for i in range(last_row * COLS, len(self.cells)):
+            if not self.cells[i].visibleRegion().isEmpty():
+                return True
+        return False
 
     def current(self) -> GifResult | None:
         if not self.cells:
