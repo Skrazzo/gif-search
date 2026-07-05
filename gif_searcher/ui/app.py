@@ -9,7 +9,7 @@ from gif_searcher import cache, clipboard
 from gif_searcher.api import GifResult, build_search_url, parse_search_response
 from gif_searcher.ui.grid import GifGrid
 
-HINTS = "hjkl/arrows move · Enter copy · / search · Ctrl+I import · Esc quit"
+HINTS = "hjkl/arrows move · Enter copy · Ctrl+D delete · / search · Ctrl+I import · Esc quit"
 
 STYLE = """
 QWidget { background: #1e1e2e; color: #cdd6f4; font-size: 14px; }
@@ -47,6 +47,10 @@ class GifSearchApp(QWidget):
         self.grid = GifGrid(self)
         self.grid.copy_requested.connect(self._on_copy_requested)
         self.grid.search_focus_requested.connect(self._focus_search)
+        self.grid.delete_pending.connect(self._on_delete_pending)
+        self.grid.delete_cancelled.connect(self._on_delete_cancelled)
+        self.grid.delete_requested.connect(self._on_delete_requested)
+        self.grid.delete_unavailable.connect(self._on_delete_unavailable)
         self.grid.verticalScrollBar().valueChanged.connect(self._on_scroll)
 
         self.hints = QLabel(HINTS, self)
@@ -67,18 +71,20 @@ class GifSearchApp(QWidget):
         else:
             self._show_cached()
 
-    def _show_cached(self) -> None:
+    def _show_cached(self, select_index: int = 0) -> None:
         results = cache.load_cached()
-        if not results:
-            self.search_box.setFocus()
-            return
         self._current_query = ""
         self._current_page = 1
         self._has_more = False
         self._loading = False
-        self.grid.set_results(results, self._fetch)
+        if not results:
+            self.grid.set_results([], self._fetch)
+            self.search_box.setFocus()
+            self._set_status(HINTS)
+            return
+        self.grid.set_results(results, self._fetch, selected_index=select_index)
         self.grid.setFocus()
-        self._set_status(f"{len(results)} cached gifs · / to search")
+        self._set_status(HINTS)
 
     # ----- search -----
 
@@ -193,6 +199,24 @@ class GifSearchApp(QWidget):
         self._set_status(message)
         # tiny delay so the QClipboard fallback can hand off before exit
         QTimer.singleShot(150, self.close)
+
+    # ----- delete -----
+
+    def _on_delete_pending(self, _result: GifResult) -> None:
+        self._set_status("Ctrl+D again to delete · any other key cancels")
+
+    def _on_delete_cancelled(self) -> None:
+        self._set_status(HINTS)
+
+    def _on_delete_requested(self, result: GifResult) -> None:
+        previous_index = self.grid.selected
+        cache.delete(result.id)
+        self._set_status("GIF deleted")
+        self._show_cached(select_index=previous_index)
+
+    def _on_delete_unavailable(self) -> None:
+        self._set_status("Can only delete cached GIFs")
+        QTimer.singleShot(1500, lambda: self._set_status(HINTS))
 
     # ----- import -----
 

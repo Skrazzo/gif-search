@@ -1,6 +1,6 @@
 """Keyboard-navigable grid of animated gif thumbnails."""
 
-from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, Signal
+from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, Signal, QTimer
 from PySide6.QtGui import QMovie
 from PySide6.QtWidgets import QGridLayout, QLabel, QScrollArea, QWidget
 
@@ -18,6 +18,8 @@ class GifCell(QLabel):
         self.result = result
         self._buf: QBuffer | None = None
         self._movie: QMovie | None = None
+        self._selected = False
+        self._deleting = False
         self.setFixedSize(CELL_W, CELL_H)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setText("…")
@@ -47,7 +49,20 @@ class GifCell(QLabel):
             self._movie.setPaused(not animated)
 
     def set_selected(self, selected: bool) -> None:
-        border = "#89b4fa" if selected else "transparent"
+        self._selected = selected
+        self._update_style()
+
+    def set_deleting(self, deleting: bool) -> None:
+        self._deleting = deleting
+        self._update_style()
+
+    def _update_style(self) -> None:
+        if self._deleting:
+            border = "#f38ba8"
+        elif self._selected:
+            border = "#89b4fa"
+        else:
+            border = "transparent"
         self.setStyleSheet(
             f"GifCell {{ border: 2px solid {border}; border-radius: 8px;"
             f" background: #313244; }}"
@@ -57,11 +72,18 @@ class GifCell(QLabel):
 class GifGrid(QScrollArea):
     copy_requested = Signal(GifResult)
     search_focus_requested = Signal()
+    delete_pending = Signal(GifResult)
+    delete_cancelled = Signal()
+    delete_requested = Signal(GifResult)
+    delete_unavailable = Signal()
+
+    DELETE_COOLDOWN_MS = 2000
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.cells: list[GifCell] = []
         self.selected = 0
+        self._delete_pending = False
 
         self._container = QWidget()
         self._layout = QGridLayout(self._container)
@@ -73,16 +95,35 @@ class GifGrid(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.verticalScrollBar().valueChanged.connect(self._update_animations)
 
-    def set_results(self, results: list[GifResult], fetch) -> None:
+        self._delete_timer = QTimer(self)
+        self._delete_timer.setSingleShot(True)
+        self._delete_timer.timeout.connect(self._cancel_delete)
+
+    def set_results(
+        self, results: list[GifResult], fetch, selected_index: int = 0
+    ) -> None:
         """Rebuild the grid. fetch(url, on_data) is the caller's async downloader;
         the grid drives its own cell population."""
+        scrollbar = self.verticalScrollBar()
+        old_scroll = scrollbar.value()
+
         for cell in self.cells:
             self._layout.removeWidget(cell)
             cell.deleteLater()
         self.cells = []
         self._append(results, fetch)
-        self.selected = 0
-        self._update_selection()
+        self.selected = max(0, min(len(self.cells) - 1, selected_index))
+        self._update_selection(ensure_visible=False)
+
+        # Rebuilding the widget resets the scroll area to the top. Restore the
+        # previous offset after layout has recalculated the new content size,
+        # then make sure the selected cell is still in view.
+        def _restore_scroll() -> None:
+            scrollbar.setValue(min(old_scroll, scrollbar.maximum()))
+            if self.cells:
+                self.ensureWidgetVisible(self.cells[self.selected], 0, 20)
+
+        QTimer.singleShot(0, _restore_scroll)
 
     def append_results(self, results: list[GifResult], fetch) -> None:
         """Add more results at the end of the grid without clearing it."""
@@ -120,10 +161,11 @@ class GifGrid(QScrollArea):
         for cell in self.cells:
             cell.set_animated(not cell.visibleRegion().isEmpty())
 
-    def _update_selection(self) -> None:
+    def _update_selection(self, ensure_visible: bool = True) -> None:
         for i, cell in enumerate(self.cells):
             cell.set_selected(i == self.selected)
-        if self.cells:
+            cell.set_deleting(self._delete_pending and i == self.selected)
+        if self.cells and ensure_visible:
             self.ensureWidgetVisible(self.cells[self.selected], 0, 20)
 
     def _move(self, delta: int) -> None:
@@ -132,8 +174,46 @@ class GifGrid(QScrollArea):
         self.selected = max(0, min(len(self.cells) - 1, self.selected + delta))
         self._update_selection()
 
+    def _enter_delete_mode(self) -> None:
+        result = self.current()
+        if not result:
+            return
+        if not result.gif_url.startswith("file://"):
+            self.delete_unavailable.emit()
+            return
+        self._delete_pending = True
+        self._delete_timer.start(self.DELETE_COOLDOWN_MS)
+        self._update_selection()
+        self.delete_pending.emit(result)
+
+    def _cancel_delete(self) -> None:
+        if not self._delete_pending:
+            return
+        self._delete_pending = False
+        self._delete_timer.stop()
+        self._update_selection()
+        self.delete_cancelled.emit()
+
+    def _confirm_delete(self) -> None:
+        result = self.current()
+        self._cancel_delete()
+        if result:
+            self.delete_requested.emit(result)
+
     def keyPressEvent(self, event) -> None:
         key = event.key()
+        ctrl = event.modifiers() == Qt.KeyboardModifier.ControlModifier
+
+        if ctrl and key == Qt.Key.Key_D:
+            if self._delete_pending:
+                self._confirm_delete()
+            else:
+                self._enter_delete_mode()
+            return
+
+        if self._delete_pending:
+            self._cancel_delete()
+
         if key in (Qt.Key.Key_H, Qt.Key.Key_Left):
             self._move(-1)
         elif key in (Qt.Key.Key_L, Qt.Key.Key_Right):

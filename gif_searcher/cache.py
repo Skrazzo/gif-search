@@ -135,3 +135,15 @@ def load_cached() -> list[GifResult]:
             )
         )
     return results
+
+
+def delete(gif_id: str) -> bool:
+    """Remove a cached gif file and its manifest entry. Returns True if the file
+    existed on disk."""
+    path = gif_path(gif_id)
+    existed = path.exists()
+    if existed:
+        path.unlink()
+    entries = [e for e in _read_manifest() if e.get("id") != gif_id]
+    _write_manifest(entries)
+    return existed
