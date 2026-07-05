@@ -1,0 +1,271 @@
+{
+  "nodes": [
+    {
+      "id": "readme_gif_search",
+      "label": "gif-search",
+      "file_type": "document",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null,
+      "rationale": "A CLI application for searching GIFs and copying the selected one to the clipboard."
+    },
+    {
+      "id": "readme_gif_command",
+      "label": "gif command",
+      "file_type": "concept",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_search_window",
+      "label": "search window",
+      "file_type": "concept",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_config_toml",
+      "label": "config.toml",
+      "file_type": "document",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_api_key",
+      "label": "api_key",
+      "file_type": "concept",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null,
+      "rationale": "Klipy API key. Can also be provided through the KLIPY_API_KEY environment variable as an alternative to the config file."
+    },
+    {
+      "id": "readme_per_page",
+      "label": "per_page",
+      "file_type": "concept",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null,
+      "rationale": "Number of GIFs to fetch per API request. Default is 24, minimum 1, maximum 100."
+    },
+    {
+      "id": "readme_klipy_api_key",
+      "label": "KLIPY_API_KEY",
+      "file_type": "concept",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_klipy_api",
+      "label": "Klipy API",
+      "file_type": "concept",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_keyboard_shortcuts",
+      "label": "keyboard shortcuts",
+      "file_type": "concept",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null
+    },
+    {
+      "id": "readme_infinite_scroll",
+      "label": "infinite scroll pagination",
+      "file_type": "rationale",
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "source_url": null,
+      "captured_at": null,
+      "author": null,
+      "contributor": null,
+      "rationale": "The grid displays 4 GIFs per row. When the user scrolls to the last row of the current results, the next page is loaded automatically."
+    }
+  ],
+  "edges": [
+    {
+      "source": "readme_gif_search",
+      "target": "readme_gif_command",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_gif_search",
+      "target": "readme_search_window",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_gif_search",
+      "target": "readme_config_toml",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_gif_search",
+      "target": "readme_keyboard_shortcuts",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_gif_search",
+      "target": "readme_klipy_api",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_gif_search",
+      "target": "readme_infinite_scroll",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_gif_command",
+      "target": "readme_search_window",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_config_toml",
+      "target": "readme_api_key",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_config_toml",
+      "target": "readme_per_page",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_api_key",
+      "target": "readme_klipy_api_key",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_api_key",
+      "target": "readme_klipy_api",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    },
+    {
+      "source": "readme_per_page",
+      "target": "readme_infinite_scroll",
+      "relation": "conceptually_related_to",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md",
+      "source_location": null,
+      "weight": 1.0
+    }
+  ],
+  "hyperedges": [
+    {
+      "id": "readme_configuration",
+      "label": "Application Configuration",
+      "nodes": [
+        "readme_config_toml",
+        "readme_api_key",
+        "readme_per_page",
+        "readme_klipy_api_key"
+      ],
+      "relation": "participate_in",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md"
+    },
+    {
+      "id": "readme_user_interface",
+      "label": "User Interface Interactions",
+      "nodes": [
+        "readme_search_window",
+        "readme_keyboard_shortcuts",
+        "readme_infinite_scroll"
+      ],
+      "relation": "participate_in",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "/home/skrazzo/Documents/gif-search/README.md"
+    }
+  ],
+  "input_tokens": 0,
+  "output_tokens": 0
+}
