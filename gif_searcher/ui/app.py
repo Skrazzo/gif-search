@@ -9,7 +9,7 @@ from gif_searcher import cache, clipboard
 from gif_searcher.api import GifResult, build_search_url, parse_search_response
 from gif_searcher.ui.grid import GifGrid
 
-HINTS = "hjkl/arrows move · Enter copy · Ctrl+D delete · / search · Ctrl+I import · Esc quit"
+HINTS = "hjkl/arrows move · Enter copy · Ctrl+Enter copy once · Ctrl+D delete · / search · Ctrl+I import · Esc quit"
 
 STYLE = """
 QWidget { background: #1e1e2e; color: #cdd6f4; font-size: 14px; }
@@ -46,6 +46,7 @@ class GifSearchApp(QWidget):
 
         self.grid = GifGrid(self)
         self.grid.copy_requested.connect(self._on_copy_requested)
+        self.grid.copy_once_requested.connect(self._on_copy_once_requested)
         self.grid.search_focus_requested.connect(self._focus_search)
         self.grid.delete_pending.connect(self._on_delete_pending)
         self.grid.delete_cancelled.connect(self._on_delete_cancelled)
@@ -194,6 +195,28 @@ class GifSearchApp(QWidget):
             self._set_status("wl-copy not found — install wl-clipboard")
             return
         self._copied("GIF copied")
+
+    def _on_copy_once_requested(self, result: GifResult) -> None:
+        # already on disk: there is nothing left to avoid saving, so Ctrl+Enter
+        # behaves exactly like Enter
+        if cache.is_cached(result.id):
+            self._on_copy_requested(result)
+            return
+        self._set_status("Copying GIF…")
+        self._download(
+            result.gif_url,
+            self._search_generation,
+            lambda data: self._copy_once(result, data),
+            on_error=lambda err: self._set_status(f"Copy failed: {err}"),
+        )
+
+    def _copy_once(self, result: GifResult, data: bytes) -> None:
+        # optimized like a cached gif, but written outside the cache: no file in
+        # CACHE_DIR and no manifest entry, so the launch screen never shows it
+        if not clipboard.copy_file(cache.write_copy_once(result, data)):
+            self._set_status("wl-copy not found — install wl-clipboard")
+            return
+        self._copied("GIF copied · not saved")
 
     def _copied(self, message: str) -> None:
         self._set_status(message)

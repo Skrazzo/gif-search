@@ -12,6 +12,12 @@ CELL_H = 180
 CELL_PAD = 8
 
 
+def _is_local(result: GifResult) -> bool:
+    """True for a gif loaded from the cache (file://) rather than a Klipy search
+    result. Cache entries and search results are the only two kinds of cell."""
+    return result.gif_url.startswith("file://")
+
+
 class GifCell(QLabel):
     def __init__(self, result: GifResult, parent: QWidget | None = None):
         super().__init__(parent)
@@ -71,6 +77,7 @@ class GifCell(QLabel):
 
 class GifGrid(QScrollArea):
     copy_requested = Signal(GifResult)
+    copy_once_requested = Signal(GifResult)
     search_focus_requested = Signal()
     delete_pending = Signal(GifResult)
     delete_cancelled = Signal()
@@ -178,7 +185,7 @@ class GifGrid(QScrollArea):
         result = self.current()
         if not result:
             return
-        if not result.gif_url.startswith("file://"):
+        if not _is_local(result):
             self.delete_unavailable.emit()
             return
         self._delete_pending = True
@@ -213,6 +220,18 @@ class GifGrid(QScrollArea):
 
         if self._delete_pending:
             self._cancel_delete()
+
+        if ctrl and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # Copy-once exists to avoid the cache, so it only applies to Klipy
+            # search results. A gif that is already on disk has nothing to
+            # avoid saving: copy it like a regular Enter.
+            result = self.current()
+            if result:
+                if _is_local(result):
+                    self.copy_requested.emit(result)
+                else:
+                    self.copy_once_requested.emit(result)
+            return
 
         if key in (Qt.Key.Key_H, Qt.Key.Key_Left):
             self._move(-1)
