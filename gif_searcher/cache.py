@@ -1,12 +1,17 @@
 """On-disk gif cache. Every copied gif is saved here, and the launch screen
-shows the cache so re-picking a gif spends no Giphy API call. A JSON manifest
+shows the cache so re-picking a gif spends no Klipy API call. A JSON manifest
 preserves recency order (most-recent first) plus the metadata the grid needs to
-render a bare .gif (description, thumb dimensions)."""
+render a bare .gif (description, thumb dimensions).
+
+Copy-once gifs (Ctrl+Enter) are the exception: they are optimized the same way
+but written to COPY_ONCE_DIR instead, so they never enter the cache.
+"""
 
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
@@ -16,6 +21,11 @@ from gif_searcher.api import GifResult
 
 CACHE_DIR = Path.home() / ".cache" / "gif-search"
 MANIFEST = CACHE_DIR / "manifest.json"
+
+# Copy-once gifs live here, deliberately outside CACHE_DIR. The file has to
+# outlive the app: wl-copy stores only the uri, so whatever is pasted reads this
+# path later — it can never be cleaned up on exit.
+COPY_ONCE_DIR = Path(tempfile.gettempdir()) / "gif-search"
 
 # Gifs over this size get re-encoded (ImageMagick): capped width + reduced
 # palette. Small gifs are saved untouched.
@@ -46,6 +56,11 @@ def _compress(data: bytes) -> bytes:
 def gif_path(gif_id: str) -> Path:
     # Giphy ids are filename-safe alphanumerics
     return CACHE_DIR / f"{gif_id}.gif"
+
+
+def _safe_name(gif_id: str) -> str:
+    # Klipy ids come from a remote response, so never trust them as a filename.
+    return "".join(c for c in gif_id if c.isalnum() or c in "-_") or "gif"
 
 
 def _read_manifest() -> list[dict]:
@@ -147,3 +162,18 @@ def delete(gif_id: str) -> bool:
     entries = [e for e in _read_manifest() if e.get("id") != gif_id]
     _write_manifest(entries)
     return existed
+
+
+def is_cached(gif_id: str) -> bool:
+    """True when the gif is already on disk in the cache."""
+    return gif_path(gif_id).exists()
+
+
+def write_copy_once(result: GifResult, data: bytes) -> Path:
+    """Optimize a gif and write it outside the cache, returning its path. Unlike
+    save() this never writes a manifest entry, so the gif is not remembered on
+    the launch screen."""
+    COPY_ONCE_DIR.mkdir(parents=True, exist_ok=True)
+    path = COPY_ONCE_DIR / f"{_safe_name(result.id)}.gif"
+    path.write_bytes(_compress(data))
+    return path

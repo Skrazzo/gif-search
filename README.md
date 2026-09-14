@@ -13,6 +13,8 @@ Keyboard shortcuts inside the app:
 
 - `hjkl` or arrow keys — move selection
 - `Enter` — copy the selected GIF
+- `Ctrl+Enter` — copy the selected GIF without caching it
+- `Ctrl+D` — delete the selected cached GIF
 - `/` — focus the search box
 - `Ctrl+I` — import GIFs from disk
 - `Esc` — quit
