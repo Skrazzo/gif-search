@@ -9,7 +9,11 @@ from gif_searcher import cache, clipboard
 from gif_searcher.api import GifResult, build_search_url, parse_search_response
 from gif_searcher.ui.grid import GifGrid
 
-HINTS = "hjkl/arrows move · Enter copy · Ctrl+Enter copy once · Ctrl+D delete · / search · Ctrl+I import · Esc quit"
+HINTS = (
+    "hjkl/arrows move · Enter GIF · Ctrl+Enter GIF once · Shift+Enter image · "
+    "Ctrl+Shift+Enter image once\n"
+    "Ctrl+D delete · / search · Ctrl+I import · Esc quit"
+)
 
 STYLE = """
 QWidget { background: #1e1e2e; color: #cdd6f4; font-size: 14px; }
@@ -47,6 +51,8 @@ class GifSearchApp(QWidget):
         self.grid = GifGrid(self)
         self.grid.copy_requested.connect(self._on_copy_requested)
         self.grid.copy_once_requested.connect(self._on_copy_once_requested)
+        self.grid.copy_image_requested.connect(self._on_copy_image_requested)
+        self.grid.copy_image_once_requested.connect(self._on_copy_image_once_requested)
         self.grid.search_focus_requested.connect(self._focus_search)
         self.grid.delete_pending.connect(self._on_delete_pending)
         self.grid.delete_cancelled.connect(self._on_delete_cancelled)
@@ -180,6 +186,11 @@ class GifSearchApp(QWidget):
     # ----- copy -----
 
     def _on_copy_requested(self, result: GifResult) -> None:
+        if result.gif_url.startswith("file://") or cache.is_cached(result.id, "gif"):
+            path = cache.media_path(result.id, result.media_type)
+            cache.save(result, path.read_bytes(), result.media_type)
+            self._copy_cached(path, "Image" if result.media_type == "webp" else "GIF")
+            return
         self._set_status("Copying GIF…")
         self._download(
             result.gif_url,
@@ -189,7 +200,7 @@ class GifSearchApp(QWidget):
         )
 
     def _save_and_copy(self, result: GifResult, data: bytes) -> None:
-        # persist to cache (and bump to front); cached gifs just rewrite the same file
+        # Persist to cache and bump the GIF to the front of the manifest.
         cache.save(result, data)
         if not clipboard.copy_file(cache.gif_path(result.id)):
             self._set_status("wl-copy not found — install wl-clipboard")
@@ -199,7 +210,7 @@ class GifSearchApp(QWidget):
     def _on_copy_once_requested(self, result: GifResult) -> None:
         # already on disk: there is nothing left to avoid saving, so Ctrl+Enter
         # behaves exactly like Enter
-        if cache.is_cached(result.id):
+        if result.gif_url.startswith("file://") or cache.is_cached(result.id, "gif"):
             self._on_copy_requested(result)
             return
         self._set_status("Copying GIF…")
@@ -218,6 +229,65 @@ class GifSearchApp(QWidget):
             return
         self._copied("GIF copied · not saved")
 
+    # ----- first-frame image copy -----
+
+    def _on_copy_image_requested(self, result: GifResult) -> None:
+        if cache.is_cached(result.id, "webp"):
+            path = cache.webp_path(result.id)
+            cache.save(result, path.read_bytes(), "webp")
+            self._copy_cached(path, "Image")
+            return
+        self._set_status("Creating image…")
+        self._download(
+            result.gif_url,
+            self._search_generation,
+            lambda data: self._save_first_frame_and_copy(result, data),
+            on_error=lambda err: self._set_status(f"Image copy failed: {err}"),
+        )
+
+    def _save_first_frame_and_copy(self, result: GifResult, data: bytes) -> None:
+        try:
+            webp = cache.first_frame_webp(data)
+        except ValueError as exc:
+            self._set_status(f"Image conversion failed: {exc}")
+            return
+        cache.save(result, webp, "webp")
+        if not clipboard.copy_file(cache.webp_path(result.id)):
+            self._set_status("wl-copy not found — install wl-clipboard")
+            return
+        self._copied("Image copied")
+
+    def _on_copy_image_once_requested(self, result: GifResult) -> None:
+        if cache.is_cached(result.id, "webp"):
+            path = cache.webp_path(result.id)
+            cache.save(result, path.read_bytes(), "webp")
+            self._copy_cached(path, "Image")
+            return
+        self._set_status("Creating image…")
+        self._download(
+            result.gif_url,
+            self._search_generation,
+            lambda data: self._copy_first_frame_once(result, data),
+            on_error=lambda err: self._set_status(f"Image copy failed: {err}"),
+        )
+
+    def _copy_first_frame_once(self, result: GifResult, data: bytes) -> None:
+        try:
+            webp = cache.first_frame_webp(data)
+        except ValueError as exc:
+            self._set_status(f"Image conversion failed: {exc}")
+            return
+        if not clipboard.copy_file(cache.write_copy_once(result, webp, "webp")):
+            self._set_status("wl-copy not found — install wl-clipboard")
+            return
+        self._copied("Image copied · not saved")
+
+    def _copy_cached(self, path, label: str) -> None:
+        if not clipboard.copy_file(path):
+            self._set_status("wl-copy not found — install wl-clipboard")
+            return
+        self._copied(f"{label} copied")
+
     def _copied(self, message: str) -> None:
         self._set_status(message)
         # tiny delay so the QClipboard fallback can hand off before exit
@@ -233,12 +303,12 @@ class GifSearchApp(QWidget):
 
     def _on_delete_requested(self, result: GifResult) -> None:
         previous_index = self.grid.selected
-        cache.delete(result.id)
-        self._set_status("GIF deleted")
+        cache.delete(result.id, result.media_type)
+        self._set_status("Cached item deleted")
         self._show_cached(select_index=previous_index)
 
     def _on_delete_unavailable(self) -> None:
-        self._set_status("Can only delete cached GIFs")
+        self._set_status("Can only delete cached items")
         QTimer.singleShot(1500, lambda: self._set_status(HINTS))
 
     # ----- import -----

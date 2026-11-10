@@ -1,7 +1,7 @@
 """Keyboard-navigable grid of animated gif thumbnails."""
 
 from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt, Signal, QTimer
-from PySide6.QtGui import QMovie
+from PySide6.QtGui import QMovie, QPixmap
 from PySide6.QtWidgets import QGridLayout, QLabel, QScrollArea, QWidget
 
 from gif_searcher.api import GifResult
@@ -13,8 +13,7 @@ CELL_PAD = 8
 
 
 def _is_local(result: GifResult) -> bool:
-    """True for a gif loaded from the cache (file://) rather than a Klipy search
-    result. Cache entries and search results are the only two kinds of cell."""
+    """True for a media item loaded from the cache rather than a search result."""
     return result.gif_url.startswith("file://")
 
 
@@ -33,6 +32,22 @@ class GifCell(QLabel):
         self.setToolTip(result.description)
 
     def set_data(self, data: bytes) -> None:
+        if self.result.media_type == "webp":
+            pixmap = QPixmap()
+            if not pixmap.loadFromData(data):
+                self.setText("Could not load image")
+                return
+            scale = min(
+                (CELL_W - 2 * CELL_PAD) / max(1, pixmap.width()),
+                (CELL_H - 2 * CELL_PAD) / max(1, pixmap.height()),
+            )
+            self.setPixmap(pixmap.scaled(
+                int(pixmap.width() * scale),
+                int(pixmap.height() * scale),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            ))
+            return
         # QMovie reads from a QIODevice; buffer must outlive the movie
         self._buf = QBuffer(self)
         self._buf.setData(data)
@@ -78,6 +93,8 @@ class GifCell(QLabel):
 class GifGrid(QScrollArea):
     copy_requested = Signal(GifResult)
     copy_once_requested = Signal(GifResult)
+    copy_image_requested = Signal(GifResult)
+    copy_image_once_requested = Signal(GifResult)
     search_focus_requested = Signal()
     delete_pending = Signal(GifResult)
     delete_cancelled = Signal()
@@ -221,10 +238,27 @@ class GifGrid(QScrollArea):
         if self._delete_pending:
             self._cancel_delete()
 
+        if (
+            event.modifiers()
+            == (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
+            and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            result = self.current()
+            if result:
+                self.copy_image_once_requested.emit(result)
+            return
+
+        if event.modifiers() == Qt.KeyboardModifier.ShiftModifier and key in (
+            Qt.Key.Key_Return, Qt.Key.Key_Enter
+        ):
+            result = self.current()
+            if result:
+                self.copy_image_requested.emit(result)
+            return
+
         if ctrl and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            # Copy-once exists to avoid the cache, so it only applies to Klipy
-            # search results. A gif that is already on disk has nothing to
-            # avoid saving: copy it like a regular Enter.
+            # Copy-once avoids creating cache entries. Cached items are already
+            # on disk, so copy them like a regular Enter.
             result = self.current()
             if result:
                 if _is_local(result):

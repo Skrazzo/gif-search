@@ -19,6 +19,7 @@ class GifResult:
     thumb_w: int
     thumb_h: int
     gif_url: str  # full-size gif (copied / downloaded on demand)
+    media_type: str = "gif"  # local cached format; search results remain GIFs
 
 
 def build_search_url(

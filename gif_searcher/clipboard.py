@@ -24,8 +24,8 @@ def _wl_copy(args: list[str], data: bytes | None = None) -> bool:
 
 def copy_file(path: Path) -> bool:
     """Copy a file *reference* (not its bytes) as text/uri-list. Web apps like
-    Element surface this as clipboardData.files on paste and upload the real
-    animated gif — raw image/gif clipboard bytes are stripped to a PNG frame by
-    the browser, so a file reference is the only way to keep the animation."""
+    Element surface this as clipboardData.files on paste and upload the actual
+    file. A file reference also preserves GIF animation instead of reducing it
+    to a still image in apps that strip raw image/gif clipboard bytes."""
     uri = path.as_uri() + "\r\n"
     return _wl_copy(["-t", "text/uri-list"], uri.encode())

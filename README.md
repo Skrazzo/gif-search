@@ -14,7 +14,9 @@ Keyboard shortcuts inside the app:
 - `hjkl` or arrow keys — move selection
 - `Enter` — copy the selected GIF
 - `Ctrl+Enter` — copy the selected GIF without caching it
-- `Ctrl+D` — delete the selected cached GIF
+- `Shift+Enter` — copy only the first frame as a WebP image and cache it
+- `Ctrl+Shift+Enter` — copy the first frame as a WebP image without caching it
+- `Ctrl+D` — delete the selected cached item
 - `/` — focus the search box
 - `Ctrl+I` — import GIFs from disk
 - `Esc` — quit
