@@ -18,7 +18,7 @@ Keyboard shortcuts inside the app:
 - `Ctrl+Shift+Enter` — copy the first frame as a WebP image without caching it
 - `Ctrl+D` — delete the selected cached item
 - `/` — focus the search box
-- `Ctrl+I` — import GIFs from disk
+- `Ctrl+I` — import GIFs from disk; pictures are converted to WebP
 - `Esc` — quit
 
 ## Configuration

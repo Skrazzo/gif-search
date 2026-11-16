@@ -4,6 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtGui import QImage
+
 from gif_searcher import cache
 from gif_searcher.api import GifResult
 
@@ -42,6 +45,46 @@ class MediaCacheTests(unittest.TestCase):
             id="same-id", description="test", thumb_url="https://example.test/thumb.gif",
             thumb_w=1, thumb_h=1, gif_url="https://example.test/full.gif",
         )
+
+    def test_imported_picture_becomes_webp_at_native_size(self):
+        self.cache_dir.mkdir()
+        source = QImage(400, 3, QImage.Format.Format_RGB32)
+        source.fill(0xff336699)
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.ReadWrite)
+        self.assertTrue(source.save(buffer, "PNG"))
+        imported = self.cache_dir / "my imported.png"
+        imported.write_bytes(bytes(buffer.data().data()))
+
+        cache.sync_manifest()
+
+        self.assertFalse(imported.exists())
+        entry = cache.load_cached()[0]
+        self.assertEqual(entry.id, "my imported")
+        self.assertEqual(entry.media_type, "webp")
+        self.assertEqual((entry.thumb_w, entry.thumb_h), (400, 3))
+        self.assertTrue(cache.webp_path(entry.id).exists())
+
+    def test_undecodable_import_is_left_untouched(self):
+        self.cache_dir.mkdir()
+        imported = self.cache_dir / "unsupported.svg"
+        imported.write_bytes(b"not an image")
+
+        cache.sync_manifest()
+
+        self.assertEqual(imported.read_bytes(), b"not an image")
+        self.assertEqual(cache.load_cached(), [])
+
+    def test_existing_webp_import_is_kept_unchanged(self):
+        self.cache_dir.mkdir()
+        imported = self.cache_dir / "existing.webp"
+        imported.write_bytes(cache.first_frame_webp(GIF))
+        original = imported.read_bytes()
+
+        cache.sync_manifest()
+
+        self.assertEqual(imported.read_bytes(), original)
+        self.assertEqual(cache.load_cached()[0].media_type, "webp")
 
     def test_gif_and_webp_are_independent_cache_entries(self):
         webp = cache.first_frame_webp(GIF)

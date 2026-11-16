@@ -99,7 +99,7 @@ def _write_manifest(entries: list[dict]) -> None:
 
 
 def first_frame_webp(data: bytes, quality: int = 82) -> bytes:
-    """Decode only the first GIF frame and encode it as a lossy WebP image."""
+    """Decode an image's first frame and encode it as a lossy WebP image."""
     source = QBuffer()
     source.setData(data)
     source.open(QIODevice.OpenModeFlag.ReadOnly)
@@ -107,7 +107,7 @@ def first_frame_webp(data: bytes, quality: int = 82) -> bytes:
     reader.setDecideFormatFromContent(True)
     frame = reader.read()
     if frame.isNull():
-        raise ValueError(f"Could not decode GIF first frame: {reader.errorString()}")
+        raise ValueError(f"Could not decode image first frame: {reader.errorString()}")
 
     target = QBuffer()
     target.open(QIODevice.OpenModeFlag.ReadWrite)
@@ -159,19 +159,24 @@ def save(result: GifResult, data: bytes, media_type: str = "gif") -> None:
 
 
 def sync_manifest(on_progress=None) -> None:
-    """Manifest-register cached .gifs/.webps that lack an entry, newest first."""
+    """Manifest-register cache media, converting imported pictures to WebP."""
     entries = _read_manifest()
     known = {(e.get("id"), e.get("media_type", "gif")) for e in entries}
     fresh = [
         p for p in (*CACHE_DIR.glob("*.gif"), *CACHE_DIR.glob("*.webp"))
-        if (p.stem, p.suffix[1:]) not in known
+        if (p.stem, p.suffix[1:].lower()) not in known
     ]
+    pictures = sorted(
+        (p for p in CACHE_DIR.iterdir()
+         if p.is_file() and p.suffix.lower() not in {".gif", ".webp", ".json"}),
+        key=lambda p: p.name,
+    )
     new = []
     for i, path in enumerate(fresh):
         if on_progress:
             on_progress(i, len(fresh))
         gid = path.stem
-        media_type = path.suffix[1:]
+        media_type = path.suffix[1:].lower()
         if media_type == "gif":
             data = path.read_bytes()
             compressed = _compress(data)
@@ -185,6 +190,27 @@ def sync_manifest(on_progress=None) -> None:
             "thumb_h": size.height() if size.isValid() else 200,
             "media_type": media_type,
             "_mtime": path.stat().st_mtime,
+        })
+    for i, path in enumerate(pictures):
+        if on_progress:
+            on_progress(len(fresh) + i, len(fresh) + len(pictures))
+        gid = path.stem
+        try:
+            mtime = path.stat().st_mtime
+            encoded = first_frame_webp(path.read_bytes())
+            target = webp_path(gid)
+            target.write_bytes(encoded)
+        except (OSError, ValueError):
+            continue
+        path.unlink()
+        size = QImageReader(str(target)).size()
+        new.append({
+            "id": gid,
+            "description": gid,
+            "thumb_w": size.width() if size.isValid() else 200,
+            "thumb_h": size.height() if size.isValid() else 200,
+            "media_type": "webp",
+            "_mtime": mtime,
         })
     if not new:
         return
