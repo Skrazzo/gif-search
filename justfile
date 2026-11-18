@@ -10,6 +10,12 @@ install: setup
     uv tool install . --force
     just _desktop
 
+# Pull newest and rebuild
+update:
+    git pull
+    just uninstall
+    just install
+
 # Write ~/.local/share/applications/gif.desktop
 _desktop:
     #!/usr/bin/env bash
