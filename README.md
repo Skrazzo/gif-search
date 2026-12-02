@@ -1,1 +1,68 @@
 # gif-search
+
+A keyboard-driven desktop app for finding GIFs and copying them. Search is provided by
+[Klipy](https://klipy.com) only.
+
+## Requirements
+
+- **ImageMagick** — the `magick` command must be on `PATH`.
+- **A clipboard tool**:
+  - Wayland: `wl-copy` (package `wl-clipboard`);
+  - X11: `xclip` or `xsel`;
+  - macOS: the built-in pasteboard, nothing to install.
+
+## Install
+
+```sh
+just install
+```
+
+This builds a release binary, installs it as `~/.local/bin/gif`, and writes
+`~/.local/share/applications/gif.desktop`. Make sure `~/.local/bin` is on your `PATH`.
+`just uninstall` removes both, and is safe to run when they are absent.
+
+## API key
+
+Klipy needs a free API key: create one at <https://partner.klipy.com/api-keys>.
+
+- Set `KLIPY_API_KEY` in the environment, or
+- let the app ask on first launch and save the key into the config file.
+
+The environment variable wins over the file and is never written back.
+
+## Configuration
+
+`~/.config/gif-search/config.toml` is created with every default on first run. Missing keys
+are filled in and written back; comments and unknown keys are preserved. The file is read
+once at startup, so edits require a restart.
+
+Colours are `#rrggbb` only. Every configurable binding, its accepted syntax and its default
+is documented in [`docs/keybinds.md`](docs/keybinds.md); footer hints are rendered from the
+configured bindings.
+
+## Usage
+
+```sh
+gif                 # home screen (the library)
+gif cats and dogs   # start a Klipy search immediately
+gif --version       # print the version and exit
+```
+
+Type to filter the home screen. Press `Enter` to search Klipy; results paginate as you reach
+the bottom. Use the configured movement keys to move the selection, the search key to focus
+the search box, and the quit key to quit. See [`docs/keybinds.md`](docs/keybinds.md).
+
+## Development
+
+| Command | What it does |
+| --- | --- |
+| `just` | list recipes |
+| `just run` | build and run the development app |
+| `just test` | `cargo test` (no network, no display server required) |
+| `just lint` | `cargo fmt --check`, `cargo clippy -- -D warnings`, colour linter |
+| `just setup` | enable the git pre-commit hook |
+| `just install` | release build + `gif` command + desktop entry |
+| `just uninstall` | remove the command and desktop entry |
+
+The project is Rust 2024. Rune is pinned to a `dev` revision in `Cargo.toml`; the `rune`
+skill documents the matching `[patch.crates-io]` block, which must stay on the same revision.

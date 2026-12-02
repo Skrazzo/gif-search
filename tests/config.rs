@@ -1,0 +1,209 @@
+//! Config file: creation, seeding, clamping, environment precedence and errors.
+
+use std::fs;
+use std::path::Path;
+
+use gif_search::config::{Config, ConfigError, DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE};
+use gif_search::keybinds::{self, Action, Combo};
+use gif_search::theme::palette;
+use tempfile::TempDir;
+
+fn fixture(contents: &str) -> (TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, contents).unwrap();
+    (dir, path)
+}
+
+fn no_env(_: &str) -> Option<String> {
+    None
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn missing_file_is_created_with_every_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+
+    assert_eq!(
+        config,
+        Config::default(),
+        "every parsed value is the default"
+    );
+
+    let text = read(&path);
+    assert!(
+        text.contains(&format!("per_page = {DEFAULT_PER_PAGE}")),
+        "created config lacks the default page size:\n{text}"
+    );
+    for table in ["[colors]", "[keybinds]"] {
+        assert!(
+            text.contains(table),
+            "created config lacks {table}:\n{text}"
+        );
+    }
+    for (role, _) in palette::DEFAULTS {
+        assert!(
+            text.contains(&format!("\n{role} = ")),
+            "created config lacks the {role:?} colour:\n{text}"
+        );
+    }
+    for (name, _) in keybinds::DEFAULTS {
+        assert!(
+            text.contains(&format!("\n{name} = ")),
+            "created config lacks the {name:?} binding:\n{text}"
+        );
+    }
+
+    // Reloading from disk proves every seeded value parses back to the single default source.
+    let reloaded = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(reloaded, Config::default());
+}
+
+#[test]
+fn missing_parent_directories_are_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gif-search").join("config.toml");
+
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+
+    assert_eq!(config, Config::default());
+    assert!(path.exists(), "config file was created with its directory");
+}
+
+#[test]
+fn env_api_key_beats_the_file_and_is_never_written() {
+    let (_dir, path) = fixture("api_key = \"file-key\"\n");
+    let env = |name: &str| (name == "KLIPY_API_KEY").then(|| "env-key".to_string());
+
+    let config = Config::load_with_env(&path, &env).unwrap();
+
+    assert_eq!(config.api_key.as_deref(), Some("env-key"));
+    let text = read(&path);
+    assert!(text.contains("file-key"), "file value must stay: {text}");
+    assert!(
+        !text.contains("env-key"),
+        "env value must not be written: {text}"
+    );
+}
+
+#[test]
+fn missing_per_page_is_inserted_with_the_default() {
+    let (_dir, path) = fixture("api_key = \"k\"\n");
+
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+
+    assert_eq!(config.per_page, DEFAULT_PER_PAGE);
+    assert!(read(&path).contains(&format!("per_page = {DEFAULT_PER_PAGE}")));
+}
+
+#[test]
+fn per_page_is_clamped_and_the_clamped_value_persisted() {
+    let (_dir, low) = fixture("per_page = 1\n");
+    assert_eq!(
+        Config::load_with_env(&low, &no_env).unwrap().per_page,
+        MIN_PER_PAGE
+    );
+    assert!(read(&low).contains(&format!("per_page = {MIN_PER_PAGE}")));
+
+    let (_dir, high) = fixture("per_page = 999\n");
+    assert_eq!(
+        Config::load_with_env(&high, &no_env).unwrap().per_page,
+        MAX_PER_PAGE
+    );
+    assert!(read(&high).contains(&format!("per_page = {MAX_PER_PAGE}")));
+}
+
+#[test]
+fn seeding_preserves_comments_unknown_keys_and_existing_values() {
+    let original = "\
+# top comment
+per_page = 12 # inline comment
+unknown_setting = \"keep me\"
+
+[colors]
+# my background
+background = \"#000000\"
+custom = \"#123456\"
+
+[keybinds]
+copy = \"ctrl+k\"
+";
+    let (_dir, path) = fixture(original);
+
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+
+    let mut expected = Config::default();
+    expected.per_page = 12;
+    expected.colors.background = palette::parse_hex("#000000").unwrap();
+    expected
+        .keybinds
+        .set(Action::Copy, vec![Combo::parse("ctrl+k").unwrap()]);
+    assert_eq!(config, expected);
+
+    let text = read(&path);
+    for preserved in [
+        "# top comment",
+        "per_page = 12 # inline comment",
+        "unknown_setting = \"keep me\"",
+        "# my background",
+        "background = \"#000000\"",
+        "custom = \"#123456\"",
+        "copy = \"ctrl+k\"",
+    ] {
+        assert!(
+            text.contains(preserved),
+            "seeding changed {preserved:?}:\n{text}"
+        );
+    }
+    assert!(
+        text.contains("accent = "),
+        "missing colour role inserted:\n{text}"
+    );
+    assert!(
+        text.contains("move_left = "),
+        "missing keybinding action inserted:\n{text}"
+    );
+}
+
+#[test]
+fn malformed_toml_is_an_error_and_leaves_the_file_untouched() {
+    let broken = "per_page = = 24\n";
+    let (_dir, path) = fixture(broken);
+
+    let err = Config::load_with_env(&path, &no_env).unwrap_err();
+
+    assert!(matches!(err, ConfigError::Malformed { .. }), "got {err:?}");
+    assert_eq!(read(&path), broken);
+}
+
+#[test]
+fn wrong_per_page_type_is_an_error_not_a_silent_default() {
+    let (_dir, path) = fixture("per_page = \"24\"\n");
+
+    let err = Config::load_with_env(&path, &no_env).unwrap_err();
+
+    assert!(
+        matches!(err, ConfigError::InvalidValue { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn two_loads_in_a_row_are_stable() {
+    let (_dir, path) = fixture("# keep\nunknown = 1\n");
+
+    let first = Config::load_with_env(&path, &no_env).unwrap();
+    let after_first = read(&path);
+    let second = Config::load_with_env(&path, &no_env).unwrap();
+    let after_second = read(&path);
+
+    assert_eq!(first, second);
+    assert_eq!(after_first, after_second, "second load rewrote the file");
+    assert_eq!(after_second.matches("per_page").count(), 1);
+}

@@ -1,0 +1,244 @@
+//! Klipy search: URL building, response parsing and the HTTP transport.
+//!
+//! Transport is split from parsing (`parse_search_response`) so tests use fixtures and never
+//! hit the network. Error messages must never contain the API key.
+
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Deserialize;
+
+const SEARCH_ENDPOINT: &str = "https://api.klipy.com/api/v1/{key}/gifs/search";
+
+/// One GIF representation (URL plus its intrinsic size).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Media {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One search result.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GifResult {
+    pub id: String,
+    pub title: String,
+    pub thumb: Media,
+    pub copy: Media,
+}
+
+/// One page of results.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    pub items: Vec<GifResult>,
+    pub has_next: bool,
+}
+
+/// A readable Klipy failure. The API key never appears in the rendered message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KlipyError {
+    pub message: String,
+}
+
+impl KlipyError {
+    pub fn message(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    /// An HTTP status failure; deliberately carries no URL (which contains the key).
+    pub fn http(status: u16) -> Self {
+        Self::message(format!("Klipy returned HTTP {status}"))
+    }
+}
+
+impl std::fmt::Display for KlipyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for KlipyError {}
+
+/// The search transport boundary, so tests never touch the network.
+pub trait GifSource {
+    fn search(&self, query: &str, page: u32, per_page: u32) -> Result<Page, KlipyError>;
+}
+
+/// A source that always returns an empty page, used before a real client is wired.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EmptySource;
+
+impl GifSource for EmptySource {
+    fn search(&self, _query: &str, _page: u32, _per_page: u32) -> Result<Page, KlipyError> {
+        Ok(Page::default())
+    }
+}
+
+/// The blocking HTTP client for Klipy.
+#[derive(Clone, Debug)]
+pub struct HttpSource {
+    api_key: String,
+}
+
+impl HttpSource {
+    pub fn new(api_key: impl Into<String>) -> Self {
+        Self {
+            api_key: api_key.into(),
+        }
+    }
+
+    pub fn user_agent() -> String {
+        format!("gif-search/{}", env!("CARGO_PKG_VERSION"))
+    }
+
+    /// The full search URL, with key and query percent-encoded.
+    pub fn request_url(&self, query: &str, page: u32, per_page: u32) -> String {
+        let key = utf8_percent_encode(&self.api_key, NON_ALPHANUMERIC);
+        let query = utf8_percent_encode(query, NON_ALPHANUMERIC);
+        let base = SEARCH_ENDPOINT.replace("{key}", &key.to_string());
+        format!("{base}?q={query}&per_page={per_page}&page={page}")
+    }
+}
+
+impl GifSource for HttpSource {
+    fn search(&self, query: &str, page: u32, per_page: u32) -> Result<Page, KlipyError> {
+        let url = self.request_url(query, page, per_page);
+        match ureq::get(&url)
+            .set("User-Agent", &Self::user_agent())
+            .call()
+        {
+            Ok(response) => {
+                let body = response
+                    .into_string()
+                    .map_err(|_| KlipyError::message("could not read Klipy's response"))?;
+                parse_search_response(&body)
+            }
+            Err(ureq::Error::Status(status, _)) => Err(KlipyError::http(status)),
+            Err(ureq::Error::Transport(_)) => Err(KlipyError::message("could not reach Klipy")),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(default)]
+    data: Payload,
+}
+
+#[derive(Deserialize, Default)]
+struct Payload {
+    #[serde(default)]
+    data: Vec<Item>,
+    #[serde(default)]
+    has_next: bool,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    #[serde(default)]
+    id: Option<Id>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    file: Option<Files>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Id {
+    String(String),
+    Number(serde_json::Number),
+}
+
+impl Id {
+    fn into_string(self) -> String {
+        match self {
+            Id::String(value) => value,
+            Id::Number(value) => value.to_string(),
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Files {
+    #[serde(default)]
+    sm: Option<Bucket>,
+    #[serde(default)]
+    md: Option<Bucket>,
+}
+
+#[derive(Deserialize)]
+struct Bucket {
+    #[serde(default)]
+    gif: Option<Variant>,
+}
+
+#[derive(Deserialize)]
+struct Variant {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+}
+
+impl Item {
+    /// A result needs a gif type, an id, a title, and a usable `sm` variant. The copy target is
+    /// `md` when it has a URL, otherwise `sm`; `hd` is never used.
+    fn into_result(self) -> Option<GifResult> {
+        if self.kind.as_deref() != Some("gif") {
+            return None;
+        }
+        let id = self.id?.into_string();
+        let title = self.title?;
+        let files = self.file?;
+
+        let thumb_variant = files.sm?.gif?;
+        let thumb = media(&thumb_variant)?;
+        let copy = files
+            .md
+            .and_then(|bucket| bucket.gif)
+            .and_then(|variant| media(&variant))
+            .unwrap_or_else(|| thumb.clone());
+
+        Some(GifResult {
+            id,
+            title,
+            thumb,
+            copy,
+        })
+    }
+}
+
+fn media(variant: &Variant) -> Option<Media> {
+    let url = variant
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())?
+        .to_string();
+    Some(Media {
+        url,
+        width: variant.width.unwrap_or(0.0).max(0.0) as u32,
+        height: variant.height.unwrap_or(0.0).max(0.0) as u32,
+    })
+}
+
+/// Parses Klipy's nested `data.data` payload.
+pub fn parse_search_response(raw: &str) -> Result<Page, KlipyError> {
+    let envelope: Envelope = serde_json::from_str(raw)
+        .map_err(|_| KlipyError::message("invalid response from Klipy"))?;
+
+    Ok(Page {
+        items: envelope
+            .data
+            .data
+            .into_iter()
+            .filter_map(Item::into_result)
+            .collect(),
+        has_next: envelope.data.has_next,
+    })
+}

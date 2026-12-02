@@ -99,6 +99,8 @@ Key rules:
 - Use `App` (instead of the `AppSpec` shorthand) for `on_ready` (defer network / disk
   startup after frame 1), menus, global shortcuts, multiple windows, and app lifetime
   options. Read `crates/rune/README.md` before reaching for these.
+- Keep window geometry in one exported constant (`app::WINDOW_SIZE` here); `main` and every
+  test's `Runtime::new` use it, never a repeated `(1040.0, 720.0)` literal.
 - If you need a GPL-free set of ready-made controls, add `rune-kit` (buttons, inputs,
   markdown, virtual lists). Its `Kit`/`Button` components are themable.
 
@@ -197,6 +199,182 @@ assert_eq!(rt.state.query, "cats");
 `Runtime::find`, `pointer_down`/`pointer_up`, key/text input helpers, `presented`
 (layout rects), and `accessibility_action` cover interaction tests. `cargo test` runs
 without a window. Headless runs skip `on_ready` unless `--realtime` is passed.
+
+## Verified in this repo (rev f80b6982, phase 1)
+
+The dependency block at the top of this file compiles as written at that rev (2026-12).
+`cargo build` links winit/wayland/xkbcommon fine on Arch.
+
+`AppSpec` (from `rune::tooling`, re-exported as `rune::AppSpec`):
+
+```rust
+rune::run(AppSpec::<AppState> {
+    scenes: &[("default", |_| {})],           // &[(&str, fn(&mut S))]
+    ..AppSpec::new("gif-search", (1040.0, 720.0), AppState::default, app::view)
+});
+```
+
+`AppSpec::new(title, size, init, view)`; `view: fn(&S, &mut Cx<S>) -> El`. The headless CLI
+is present automatically in debug builds. Verified commands on our binary:
+
+```sh
+target/debug/gif-search --list-scenes
+target/debug/gif-search --snap /tmp/p1.png --size 1040x720 --settle
+target/debug/gif-search --tree /tmp/p1-tree.json --size 1040x720 --settle
+```
+
+`--tree` writes JSON with `elements` (key, role, text, rect, …) plus the accessibility tree.
+
+Headless `Runtime` for tests (needs a `src/lib.rs` so integration tests can import the view):
+
+```rust
+use rune::{Env, Runtime};
+let mut rt = Runtime::new(AppState::default(), view, (1040.0, 720.0), Env::new(true, 2.0));
+rt.frame(0.0);
+assert!(rt.find("search").is_some());
+let hint = rt.elements().into_iter()
+    .find(|e| e.key.as_deref() == Some("footer-hints"))
+    .and_then(|e| e.text).unwrap();
+```
+
+`Runtime` fields/methods used: `rt.state`, `rt.viewport`, `rt.frame(dt)`, `rt.find(key)` (point),
+`rt.presented(key)` (`([f32;4], f32)`), `rt.elements()` (`ElementInfo { key, role, label, text, rect, .. }`).
+Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into()), mods: Default::default() })`,
+`rt.wheel(x, y, dy)`. Keys: `Key::Enter`, `Key::Escape`, `Key::Left`, `Key::Text(..)`;
+`Mods { ctrl, cmd, shift, alt }`.
+
+## Keys and modifiers (verified)
+
+- `rune::KeyEvent { key: rune::Key, mods: rune::Mods }`; `Mods { shift, cmd, alt, ctrl, logo }`.
+  Off macOS a physical Ctrl sets **both** `ctrl` and `cmd`, so combo matching must not require
+  `cmd == false` there.
+- Typed characters arrive as `Key::Text("h")`; primary-modifier chords may arrive as
+  `Key::Command('h')`. Match both. Named keys: `Key::Enter`, `Key::Escape`, `Key::Left/Right/Up/Down`.
+- Tests synthesise keys with
+  `rt.key(KeyEvent { key: Key::Text("cats".into()), mods: Mods { ctrl: true, ..Default::default() } })`.
+- Our `keybinds::Combo::render_on(Platform)` keeps Linux/macOS rendering testable from any host;
+  `render()` picks `Platform::current()`.
+
+## Colours (verified)
+
+- Rune `Color` is linear sRGB `{ r, g, b, a: f32 }`, `Copy + PartialEq`. `rune::color::hex(s)`
+  parses `#rgb`/`#rrggbb`/`#rrggbbaa` to linear; it is **not** public as `Color::hex`.
+- `color.hex()` returns `#rrggbbaa` in sRGB; `rune::color::srgb_encode/decode` are public.
+  Our `src/theme/palette.rs` pre-validates exactly six digits, then uses
+  `rune::color::hex`, and renders back with `color.hex()[..7]`.
+- Views take colours from `state.config.colors` (a `theme::Palette` of typed `Color`s); no
+  `tok::theme` in app code. Tests assert `ElementInfo.fill` and `ElementInfo.text_color`
+  against the palette after `rt.frame(0.0)`.
+
+## Element API facts verified at this rev
+
+- Text field: `text_input(&state.edit, type_::BODY)` — actually `.key("search")`,
+  `.label("Search")`, `.placeholder("Search GIFs", color)`, `.single_line()`,
+  `.on_edit(|s: &mut S| &mut s.edit)`, `.on_submit(|s, tx| ..)`. Needs a `rune::TextEdit` in state.
+- `type_` only has `BODY`, `LABEL`, `SECTION`, `TITLE`, `MONO_CAPTION` (no `CAPTION`).
+- `ScrollSpec` has **no** `Default`: use `ScrollSpec { stick_bottom: false }` or
+  `ScrollSpec::stick_bottom()`.
+- Border: only `.border(width, color)` (all sides, zero layout width). There is no
+  `.border_top`; a 1 px footer rule is a separate `el().w_full().h(1.0).fill(border)`.
+- `.fill(...)` and `.color(...)` take a `Color`, never a string; a hard-coded `"#rrggbb"`
+  simply will not type-check, and the colour linter catches strings/constructors anyway.
+- `tok::theme(dark)` gives `bg, card, text, text_secondary, separator, …`. Phase 1 uses it only
+  as scaffolding until the palette lands.
+
+## Escape and quitting (verified)
+
+- Escape while a text field is focused must be handled with `.on_input_key(|s, ev, tx| …)`;
+  root `on_key` is skipped for focused fields.
+- Escape on the grid: handle it in the root/app `on_key` (before movement matching), set a
+  test-visible `quit_requested` flag, then `tx.quit()`.
+- `Tx::quit()` is process-global; asserting a state flag is the practical Runtime test.
+
+## Search, focus and pagination (verified)
+
+- Programmatic focus: `tx.focus("key", false)`; the target must be `.focusable(true)` — a
+  scroll viewport works. `rt.presented_focus_key()` confirms it. `.autofocus()` alone did
+  **not** focus a `text_input` in the headless Runtime; apply initial focus from `poll`
+  (`tx.focus("search", false)` once). A "focus search" binding handled in the root `on_key`
+  calls `tx.focus("search", true)`; root keys are only routed while the field is not focused,
+  so the same key typed in the field stays text.
+- A loading state that must be observable cannot be produced by calling the source inside
+  the Enter handler: Rune runs `poll` again in the same frame. Use a queued request plus a
+  one-frame cooldown that `poll` decrements, then execute; the status paints for a frame.
+- Pagination trigger: `.on_visible(|s, visible, tx| { if visible { s.request_next_page() } })`
+  on the **last** cell only. New pages append new cells, so the new last cell triggers again
+  while `has_next` is true.
+- Stale responses: `apply_page(state, generation, page, result, now, tx)` bails unless
+  `generation == state.generation`; expose it so tests can inject an old generation.
+- Status messages stay up by setting `status_until = f64::INFINITY` while a request is
+  pending; `poll` clears them when finished or when the timeout passes.
+
+## Cursors and pointer affordance (verified)
+
+- Pressable elements do **not** get a pointing hand by default. Set
+  `.cursor(Cursor::Pointer)` explicitly on each one (buttons, links, grid cells) — verified
+  with `rune::Cursor`.
+- Alternative blanket default: `cx.press_cursor(Cursor::Pointer)` inside the view; it applies
+  to every element with `on_press`/`on_double_press` but not to a bare `role("link")`.
+- Test hover with `rt.pointer_move(x, y)` then `rt.cursor()`; `Cursor` is re-exported at the
+  crate root.
+
+## Shell layout and key routing (verified)
+
+- Grid: `row().w_full().flex_wrap().gap(6.0).padding(8.0)` with fixed `.size(250.0, 190.0)`
+  children gives the responsive columns; measure the real content width with
+  `.on_layout(|s: &mut S, [x, y, w, h]| s.grid_width = w)`. There is no viewport size on `Cx`.
+- Selection keys: put `.on_key(app::on_key)` on the root `col()`; Rune **skips descendant
+  `on_key` while a text field has focus**, so typing `h`/`j`/`k`/`l` never moves the grid.
+  For the no-focus case set `AppSpec.on_key` / `Runtime.on_key` too. Handlers run only for
+  focused elements otherwise.
+- Per-frame upkeep (status timeout, clamp selection after a filter): `AppSpec.poll` /
+  `Runtime.poll = Some(fn(&mut S, f64, &mut Tx) -> bool)`; return `true` only when state
+  changed. The `f64` is the frame clock in seconds.
+- Footer hints come from `keybinds.get(action).first().map(Combo::render)`; statuses replace
+  the same `footer-hints` text element, then revert when `now >= status_until`.
+- Tests set `runtime.on_key = Some(app::on_key); runtime.poll = Some(app::poll);` before
+  `frame`, and click a cell to focus it before sending movement keys.
+
+## Startup and app arguments (verified)
+
+- Rune's headless CLI flags (`--snap`, `--tree`, `--scene`, …) arrive in `std::env::args`.
+  Use `rune::extra_args()` for the app's own words: it parses and strips tooling flags.
+  `rune::is_headless()` answers the same question. `--version` is handled in `main` before
+  `rune::run`, so it never triggers config or requirement checks.
+- `AppSpec::scenes` run **after** `init`, so a scene can override a booted modal:
+  `("home", |s| s.mode = Mode::Home)`; then `--scene home --snap`.
+- `Tx::quit()` quits the app from a handler; `Tx::open_url(&url)` opens the browser (returns
+  `Result`, which a modal's Link action ignores on failure).
+- With no Vulkan driver, `--snap` still works headlessly (CPU fallback) but logs `radv`
+  warnings; ignore them.
+
+## Modals (verified)
+
+- Blocking + escape policy lives on the overlay root: `.modal_trap()` makes everything behind
+  inert (pointer, hover, keyboard, a11y) and ignores Escape; `.modal(click_outside, dismiss)`
+  does the same but Escape / outside click invoke `dismiss`. There is no need for a manual
+  backdrop press handler.
+- Overlay shape that works: a `col().key("modal-layer").absolute(0.0, 0.0).w_full().h_full().center()`
+  with an absolutely positioned full-size backdrop child, then the card child. Card
+  `.w(560.0).max_h(680.0)`; put long text in a bounded `.max_h(360.0).scroll(..)` column and
+  call `.wrap()` on the text so buttons stay inside the frame.
+- `.autofocus()` on the input (or primary button) pulls focus into the modal; otherwise an
+  app-level key handler can still see keys.
+- Text field submit: `.on_submit(|s: &mut S, _tx| { let value = edit(s).text.clone(); … })`.
+- Clippy `-D warnings` rejects `Rc<dyn Fn(&mut S, ModalAction)>` fields as `type_complexity`;
+  give it a `type ActionHandler<S> = Rc<dyn Fn(…)>` alias.
+
+## Runtime state in tests
+
+`rt.frame(dt)` re-runs the view **only when state changed through a handler or `rt.update`**.
+Mutating `rt.state` directly and calling `frame` does not commit. Use:
+
+```rust
+rt.update(|s, _tx| s.modal = Some(Modal::new("Hi", "There")));
+rt.frame(0.0);
+```
+
+This was the cause of "modal elements do not exist" when seeding a test state.
 
 ## Practical gotchas
 

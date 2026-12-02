@@ -1,0 +1,57 @@
+{
+  "result": true,
+  "data": {
+    "has_next": true,
+    "data": [
+      {
+        "id": "1",
+        "title": "Cat",
+        "type": "gif",
+        "file": {
+          "sm": { "gif": { "url": "https://cdn.example/sm1.gif", "width": 220, "height": 160 } },
+          "md": { "gif": { "url": "https://cdn.example/md1.gif", "width": 480, "height": 350 } },
+          "hd": { "gif": { "url": "https://cdn.example/hd1.gif", "width": 960, "height": 700 } }
+        }
+      },
+      {
+        "id": "2",
+        "title": "Dog",
+        "type": "gif",
+        "file": {
+          "sm": { "gif": { "url": "https://cdn.example/sm2.gif", "width": 220, "height": 160 } },
+          "hd": { "gif": { "url": "https://cdn.example/hd2.gif", "width": 960, "height": 700 } }
+        }
+      },
+      {
+        "id": "3",
+        "title": "Sticker",
+        "type": "sticker",
+        "file": {
+          "sm": { "gif": { "url": "https://cdn.example/sm3.gif", "width": 220, "height": 160 } }
+        }
+      },
+      {
+        "id": "4",
+        "title": "No small variant",
+        "type": "gif",
+        "file": {
+          "md": { "gif": { "url": "https://cdn.example/md4.gif", "width": 480, "height": 350 } }
+        }
+      },
+      {
+        "title": "No id",
+        "type": "gif",
+        "file": {
+          "sm": { "gif": { "url": "https://cdn.example/sm5.gif", "width": 220, "height": 160 } }
+        }
+      },
+      {
+        "id": "6",
+        "type": "gif",
+        "file": {
+          "sm": { "gif": { "url": "https://cdn.example/sm6.gif", "width": 220, "height": 160 } }
+        }
+      }
+    ]
+  }
+}

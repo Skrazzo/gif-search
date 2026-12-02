@@ -1,0 +1,217 @@
+//! Startup order: args → config → requirements → API key → home/search.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gif_search::app::{self, AppState, Mode, StartOptions, view};
+use gif_search::cli::{self, Command};
+use gif_search::config::DEFAULT_PER_PAGE;
+use gif_search::klipy::{GifSource, KlipyError, Page};
+use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use tempfile::TempDir;
+
+#[derive(Default)]
+struct FakeSource {
+    calls: RefCell<Vec<(String, u32, u32)>>,
+}
+
+impl GifSource for FakeSource {
+    fn search(&self, query: &str, page: u32, per_page: u32) -> Result<Page, KlipyError> {
+        self.calls
+            .borrow_mut()
+            .push((query.to_string(), page, per_page));
+        Ok(Page::default())
+    }
+}
+
+fn requirement_env(tools: &[(&str, bool)]) -> RequirementsEnv {
+    let entries: Vec<(PathBuf, bool)> = tools
+        .iter()
+        .map(|(name, executable)| (PathBuf::from("/usr/bin").join(name), *executable))
+        .collect();
+    RequirementsEnv {
+        os: Os::Linux,
+        session: Session::Wayland,
+        path: vec![PathBuf::from("/usr/bin")],
+        is_executable: Box::new(move |path| {
+            entries
+                .iter()
+                .any(|(candidate, executable)| *executable && candidate == path)
+        }),
+    }
+}
+
+fn start(
+    config_path: &Path,
+    command: Command,
+    tools: &[(&str, bool)],
+    env_api_key: Option<&str>,
+) -> (AppState, Rc<FakeSource>) {
+    let fake = Rc::new(FakeSource::default());
+    let source: Rc<dyn GifSource> = fake.clone();
+    let requirements = requirement_env(tools);
+    let env = move |name: &str| {
+        (name == "KLIPY_API_KEY")
+            .then(|| env_api_key.map(str::to_string))
+            .flatten()
+    };
+
+    let state = app::start(StartOptions {
+        config_path,
+        env: &env,
+        requirements: &requirements,
+        command,
+        source: Some(source),
+    });
+    (state, fake)
+}
+
+fn render(state: AppState) -> Runtime<AppState> {
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.frame(0.0);
+    runtime
+}
+
+fn type_text(runtime: &mut Runtime<AppState>, text: &str) {
+    runtime.key(KeyEvent {
+        key: Key::Text(text.into()),
+        mods: Mods::default(),
+    });
+}
+
+fn press_enter(runtime: &mut Runtime<AppState>) {
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    for _ in 0..2 {
+        runtime.frame(1.0 / 60.0);
+    }
+}
+
+fn with_config(contents: &str) -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, contents).unwrap();
+    (dir, path)
+}
+
+fn missing_config() -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    (dir, path)
+}
+
+const OK_TOOLS: &[(&str, bool)] = &[("magick", true), ("wl-copy", true)];
+
+#[test]
+fn version_flags_win_before_startup() {
+    assert_eq!(cli::parse(["-v"]), Command::Version);
+    assert_eq!(cli::parse(["--version"]), Command::Version);
+}
+
+#[test]
+fn no_args_is_home_and_words_join_into_a_query() {
+    assert_eq!(cli::parse(Vec::<String>::new()), Command::Home);
+    assert_eq!(
+        cli::parse(["cats", "and", "dogs"]),
+        Command::Search("cats and dogs".to_string())
+    );
+}
+
+#[test]
+fn a_missing_key_shows_the_api_key_modal_and_not_the_home_screen() {
+    let (_dir, path) = missing_config();
+
+    let (state, _fake) = start(&path, Command::Home, OK_TOOLS, None);
+
+    assert_eq!(state.mode, Mode::ApiKeyModal);
+    assert!(state.modal.is_some(), "modal is prepared");
+    let runtime = render(state);
+    assert!(runtime.find("modal-card").is_some());
+    assert!(runtime.find("modal-input").is_some());
+    assert!(runtime.find("grid").is_none(), "home is not reachable");
+    assert!(runtime.find("search").is_none());
+}
+
+#[test]
+fn a_key_from_the_environment_or_the_file_skips_the_modal() {
+    let (_dir, from_file) = with_config("api_key = \"file-key\"\n");
+    let (file_state, _) = start(&from_file, Command::Home, OK_TOOLS, None);
+    assert_eq!(file_state.mode, Mode::Home);
+    assert!(file_state.modal.is_none());
+    assert_eq!(file_state.config.api_key.as_deref(), Some("file-key"));
+
+    let (_dir, from_env) = missing_config();
+    let (env_state, _) = start(&from_env, Command::Home, OK_TOOLS, Some("env-key"));
+    assert_eq!(env_state.mode, Mode::Home);
+    assert!(env_state.modal.is_none());
+    assert_eq!(env_state.config.api_key.as_deref(), Some("env-key"));
+}
+
+#[test]
+fn submitting_the_key_writes_it_and_leaves_the_modal_without_a_request() {
+    let (_dir, path) = missing_config();
+    let (state, fake) = start(&path, Command::Home, OK_TOOLS, None);
+    let mut runtime = render(state);
+
+    type_text(&mut runtime, "new-key");
+    press_enter(&mut runtime);
+
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(runtime.state.modal.is_none());
+    assert_eq!(runtime.state.config.api_key.as_deref(), Some("new-key"));
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("api_key = \"new-key\""),
+        "key persisted:\n{text}"
+    );
+    assert!(fake.calls.borrow().is_empty(), "no HTTP during key entry");
+    assert!(runtime.find("search").is_some(), "home screen is up");
+}
+
+#[test]
+fn a_missing_requirement_blocks_with_a_modal_listing_the_tool() {
+    let (_dir, path) = missing_config();
+
+    let (state, fake) = start(&path, Command::Home, &[("wl-copy", true)], None);
+
+    assert_eq!(state.mode, Mode::ErrorModal);
+    let message = state
+        .modal
+        .as_ref()
+        .map(|modal| modal.message.clone())
+        .expect("requirement modal");
+    assert!(message.contains("magick"), "lists the tool: {message}");
+    let runtime = render(state);
+    let shown = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("modal-message"))
+        .and_then(|element| element.text)
+        .expect("modal message rendered");
+    assert!(shown.contains("magick"));
+    assert!(runtime.find("search").is_none(), "app does not proceed");
+    assert!(fake.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_query_on_launch_searches_page_one_with_the_configured_page_size() {
+    let (_dir, path) = with_config("api_key = \"file-key\"\n");
+
+    let (state, fake) = start(
+        &path,
+        Command::Search("cats and dogs".to_string()),
+        OK_TOOLS,
+        None,
+    );
+
+    assert_eq!(state.mode, Mode::Search);
+    assert_eq!(
+        *fake.calls.borrow(),
+        [("cats and dogs".to_string(), 1, DEFAULT_PER_PAGE)]
+    );
+}

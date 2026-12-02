@@ -1,0 +1,26 @@
+{
+  "result": true,
+  "data": {
+    "has_next": false,
+    "data": [
+      {
+        "id": "10",
+        "title": "Broken thumbnail",
+        "type": "gif",
+        "file": {
+          "sm": { "gif": { "width": 220, "height": 160 } },
+          "md": { "gif": { "url": "https://cdn.example/md10.gif", "width": 480, "height": 350 } }
+        }
+      },
+      {
+        "id": "11",
+        "title": "Survivor",
+        "type": "gif",
+        "file": {
+          "sm": { "gif": { "url": "https://cdn.example/sm11.gif", "width": 220, "height": 160 } },
+          "md": { "gif": { "width": 480, "height": 350 } }
+        }
+      }
+    ]
+  }
+}

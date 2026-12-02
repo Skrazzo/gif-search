@@ -1,0 +1,426 @@
+//! Config file: read, seed missing defaults, validate, write back.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
+
+use crate::keybinds::{Action, Combo, Keybinds, Platform};
+use crate::theme::Palette;
+use crate::theme::palette;
+
+pub const DEFAULT_PER_PAGE: u32 = 24;
+pub const MIN_PER_PAGE: u32 = 8;
+pub const MAX_PER_PAGE: u32 = 50;
+
+/// Everything the app reads from `config.toml`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub api_key: Option<String>,
+    pub per_page: u32,
+    pub colors: Palette,
+    pub keybinds: Keybinds,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            per_page: DEFAULT_PER_PAGE,
+            colors: Palette::default(),
+            keybinds: Keybinds::default(),
+        }
+    }
+}
+
+/// A config problem that must reach the blocking startup modal.
+#[derive(Debug)]
+pub enum ConfigError {
+    Unreadable {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    Malformed {
+        path: PathBuf,
+        message: String,
+    },
+    InvalidValue {
+        key: String,
+        expected: &'static str,
+    },
+    InvalidColour {
+        role: String,
+        value: String,
+    },
+    InvalidKeybinding {
+        value: String,
+        message: String,
+    },
+    UnknownAction {
+        action: String,
+    },
+    DuplicateBinding {
+        combo: String,
+        first: String,
+        second: String,
+    },
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConfigError::Unreadable { path, source } => {
+                write!(f, "cannot read {}: {source}", path.display())
+            }
+            ConfigError::Malformed { path, message } => {
+                write!(f, "{} is not valid TOML: {message}", path.display())
+            }
+            ConfigError::InvalidValue { key, expected } => {
+                write!(f, "invalid {key:?}: expected {expected}")
+            }
+            ConfigError::InvalidColour { role, value } => {
+                write!(
+                    f,
+                    "invalid colour for {role:?}: {value:?} (expected #rrggbb)"
+                )
+            }
+            ConfigError::InvalidKeybinding { value, message } => {
+                write!(f, "invalid keybinding {value:?}: {message}")
+            }
+            ConfigError::UnknownAction { action } => {
+                write!(f, "unknown keybinding action {action:?}")
+            }
+            ConfigError::DuplicateBinding {
+                combo,
+                first,
+                second,
+            } => write!(
+                f,
+                "duplicate keybinding {combo:?}: {first:?} and {second:?} both use it"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+/// `~/.config/gif-search/config.toml` (the spec fixes this path, not XDG_CONFIG_HOME).
+pub fn default_path() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".config").join("gif-search").join("config.toml")
+}
+
+/// Writes `api_key` into an existing config file, preserving everything else.
+pub fn set_api_key(path: &Path, api_key: &str) -> Result<(), ConfigError> {
+    let text = fs::read_to_string(path).map_err(|source| ConfigError::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut document = parse(&text, path)?;
+    document["api_key"] = value(api_key);
+    write(path, &document)
+}
+
+impl Config {
+    /// Loads the config using the process environment for `KLIPY_API_KEY`.
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        Self::load_with_env(path, &|name| std::env::var(name).ok())
+    }
+
+    /// Loads the config with an injected environment, for tests.
+    pub fn load_with_env(
+        path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Config, ConfigError> {
+        let (mut document, existed) = match fs::read_to_string(path) {
+            Ok(text) => (parse(&text, path)?, true),
+            Err(error) if error.kind() == ErrorKind::NotFound => (default_document(), false),
+            Err(source) => {
+                return Err(ConfigError::Unreadable {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
+
+        let changed = seed(&mut document)?;
+        let config = read_config(&document, env)?;
+        if !existed || changed {
+            write(path, &document)?;
+        }
+        Ok(config)
+    }
+}
+
+fn parse(text: &str, path: &Path) -> Result<DocumentMut, ConfigError> {
+    text.parse::<DocumentMut>()
+        .map_err(|error| ConfigError::Malformed {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })
+}
+
+fn write(path: &Path, document: &DocumentMut) -> Result<(), ConfigError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| ConfigError::Unreadable {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    fs::write(path, document.to_string()).map_err(|source| ConfigError::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn empty_table(prefix: &str) -> Table {
+    let mut table = Table::new();
+    table.decor_mut().set_prefix(prefix);
+    table
+}
+
+fn combos_item(combos: &[&str]) -> Item {
+    let mut array = Array::new();
+    for combo in combos {
+        array.push(*combo);
+    }
+    value(array)
+}
+
+fn default_combos_item(combos: &[&str]) -> Item {
+    match combos {
+        [single] => value(*single),
+        _ => combos_item(combos),
+    }
+}
+
+/// A complete config file with every default and no comments.
+fn default_document() -> DocumentMut {
+    let mut document = DocumentMut::new();
+    document["per_page"] = value(DEFAULT_PER_PAGE as i64);
+
+    let mut colors = empty_table("\n");
+    for (role, hex) in palette::DEFAULTS {
+        colors.insert(role, value(hex));
+    }
+    document["colors"] = Item::Table(colors);
+
+    let mut keybinds = empty_table("\n");
+    for (name, combos) in crate::keybinds::DEFAULTS {
+        keybinds.insert(name, default_combos_item(combos));
+    }
+    document["keybinds"] = Item::Table(keybinds);
+
+    document
+}
+
+/// Inserts every missing key/role/action and clamps `per_page`. Returns whether the document
+/// changed and therefore needs writing.
+fn seed(document: &mut DocumentMut) -> Result<bool, ConfigError> {
+    let mut changed = false;
+
+    match document.get("per_page") {
+        None => {
+            document["per_page"] = value(DEFAULT_PER_PAGE as i64);
+            changed = true;
+        }
+        Some(item) => {
+            let raw = item.as_integer().ok_or_else(|| ConfigError::InvalidValue {
+                key: "per_page".to_string(),
+                expected: "an integer",
+            })?;
+            let clamped = raw.clamp(MIN_PER_PAGE as i64, MAX_PER_PAGE as i64);
+            if clamped != raw {
+                document["per_page"] = value(clamped);
+                changed = true;
+            }
+        }
+    }
+
+    if !document.contains_key("colors") {
+        document["colors"] = Item::Table(empty_table("\n"));
+        changed = true;
+    }
+    {
+        let table = table_like_mut(document, "colors")?;
+        for (role, hex) in palette::DEFAULTS {
+            if table.get(role).is_none() {
+                table.insert(role, value(hex));
+                changed = true;
+            }
+        }
+    }
+
+    if !document.contains_key("keybinds") {
+        document["keybinds"] = Item::Table(empty_table("\n"));
+        changed = true;
+    }
+    {
+        let table = table_like_mut(document, "keybinds")?;
+        for (name, combos) in crate::keybinds::DEFAULTS {
+            if table.get(name).is_none() {
+                table.insert(name, default_combos_item(combos));
+                changed = true;
+            }
+        }
+    }
+
+    Ok(changed)
+}
+
+fn table_like_mut<'a>(
+    document: &'a mut DocumentMut,
+    key: &str,
+) -> Result<&'a mut dyn toml_edit::TableLike, ConfigError> {
+    document
+        .get_mut(key)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| ConfigError::InvalidValue {
+            key: key.to_string(),
+            expected: "a table",
+        })
+}
+
+fn read_config(
+    document: &DocumentMut,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Config, ConfigError> {
+    let per_page = document
+        .get("per_page")
+        .and_then(Item::as_integer)
+        .ok_or_else(|| ConfigError::InvalidValue {
+            key: "per_page".to_string(),
+            expected: "an integer",
+        })? as u32;
+
+    let file_key = match document.get("api_key") {
+        None => None,
+        Some(item) => Some(
+            item.as_str()
+                .ok_or_else(|| ConfigError::InvalidValue {
+                    key: "api_key".to_string(),
+                    expected: "a string",
+                })?
+                .to_string(),
+        ),
+    };
+    let api_key = env("KLIPY_API_KEY")
+        .filter(|value| !value.is_empty())
+        .or(file_key);
+
+    let colors = read_colors(document)?;
+    let keybinds = read_keybinds(document)?;
+
+    Ok(Config {
+        api_key,
+        per_page,
+        colors,
+        keybinds,
+    })
+}
+
+fn read_colors(document: &DocumentMut) -> Result<Palette, ConfigError> {
+    let table = document
+        .get("colors")
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| ConfigError::InvalidValue {
+            key: "colors".to_string(),
+            expected: "a table",
+        })?;
+
+    let mut palette = Palette::default();
+    for (role, default_hex) in palette::DEFAULTS {
+        let item = table.get(role).ok_or_else(|| ConfigError::InvalidColour {
+            role: role.to_string(),
+            value: default_hex.to_string(),
+        })?;
+        let raw = item.as_str().ok_or_else(|| ConfigError::InvalidColour {
+            role: role.to_string(),
+            value: item.to_string(),
+        })?;
+        let color = palette::parse_hex(raw).map_err(|_| ConfigError::InvalidColour {
+            role: role.to_string(),
+            value: raw.to_string(),
+        })?;
+        palette.set_role(role, color);
+    }
+    Ok(palette)
+}
+
+fn read_keybinds(document: &DocumentMut) -> Result<Keybinds, ConfigError> {
+    let table = document
+        .get("keybinds")
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| ConfigError::InvalidValue {
+            key: "keybinds".to_string(),
+            expected: "a table",
+        })?;
+
+    for (name, _) in table.iter() {
+        if Action::from_name(name).is_none() {
+            return Err(ConfigError::UnknownAction {
+                action: name.to_string(),
+            });
+        }
+    }
+
+    let mut keybinds = Keybinds::empty();
+    let mut seen: BTreeMap<Combo, Action> = BTreeMap::new();
+    for action in Action::ALL {
+        let item = table
+            .get(action.name())
+            .ok_or_else(|| ConfigError::InvalidValue {
+                key: action.name().to_string(),
+                expected: "a combo string or an array of them",
+            })?;
+        let raw = combos_from(item, action.name())?;
+        let mut combos = Vec::with_capacity(raw.len());
+        for value in raw {
+            let combo = Combo::parse(&value).map_err(|error| ConfigError::InvalidKeybinding {
+                value: value.clone(),
+                message: error.to_string(),
+            })?;
+            if let Some(first) = seen.get(&combo) {
+                return Err(ConfigError::DuplicateBinding {
+                    combo: combo.render_on(Platform::Linux),
+                    first: first.name().to_string(),
+                    second: action.name().to_string(),
+                });
+            }
+            seen.insert(combo.clone(), action);
+            combos.push(combo);
+        }
+        keybinds.set(action, combos);
+    }
+    Ok(keybinds)
+}
+
+fn combos_from(item: &Item, key: &str) -> Result<Vec<String>, ConfigError> {
+    if let Some(combo) = item.as_str() {
+        return Ok(vec![combo.to_string()]);
+    }
+    if let Some(array) = item.as_array() {
+        let mut combos = Vec::with_capacity(array.len());
+        for value in array {
+            let Value::String(combo) = value else {
+                return Err(invalid_binding(key));
+            };
+            combos.push(combo.value().to_string());
+        }
+        return Ok(combos);
+    }
+    Err(invalid_binding(key))
+}
+
+fn invalid_binding(key: &str) -> ConfigError {
+    ConfigError::InvalidValue {
+        key: key.to_string(),
+        expected: "a combo string or an array of them",
+    }
+}
