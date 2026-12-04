@@ -6,11 +6,15 @@ use std::rc::Rc;
 
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::config::DEFAULT_PER_PAGE;
-use gif_search::klipy::{GifResult, GifSource, KlipyError, Media, Page};
+use gif_search::keybinds::{Action, Combo, ComboKey};
+use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
+use gif_search::library::{Kind, Library, Source};
+use gif_search::ui::grid;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 
 struct FakeSource {
     calls: RefCell<Vec<(String, u32, u32)>>,
+    downloads: RefCell<Vec<String>>,
     responses: RefCell<VecDeque<Result<Page, KlipyError>>>,
 }
 
@@ -18,6 +22,7 @@ impl FakeSource {
     fn new(responses: Vec<Result<Page, KlipyError>>) -> Self {
         Self {
             calls: RefCell::new(Vec::new()),
+            downloads: RefCell::new(Vec::new()),
             responses: RefCell::new(responses.into()),
         }
     }
@@ -37,14 +42,18 @@ impl GifSource for FakeSource {
             .pop_front()
             .unwrap_or_else(|| Ok(Page::default()))
     }
+
+    fn download(&self, url: &str) -> Result<Vec<u8>, KlipyError> {
+        self.downloads.borrow_mut().push(url.to_string());
+        Ok(vec![1, 2, 3])
+    }
 }
 
 fn item(id: &str) -> GifResult {
     GifResult {
         id: id.to_string(),
         title: id.to_string(),
-        thumb: Media::default(),
-        copy: Media::default(),
+        ..GifResult::default()
     }
 }
 
@@ -52,6 +61,28 @@ fn page(ids: &[&str], has_next: bool) -> Page {
     Page {
         items: ids.iter().map(|id| item(id)).collect(),
         has_next,
+    }
+}
+
+fn key_event(combo: &Combo) -> KeyEvent {
+    let key = match combo.key {
+        ComboKey::Text(character) => Key::Text(character.to_string()),
+        ComboKey::Enter => Key::Enter,
+        ComboKey::Escape => Key::Escape,
+        ComboKey::Left => Key::Left,
+        ComboKey::Right => Key::Right,
+        ComboKey::Up => Key::Up,
+        ComboKey::Down => Key::Down,
+    };
+    KeyEvent {
+        key,
+        mods: Mods {
+            ctrl: combo.ctrl,
+            cmd: combo.cmd,
+            shift: combo.shift,
+            alt: combo.alt,
+            ..Mods::default()
+        },
     }
 }
 
@@ -66,7 +97,32 @@ fn runtime_with(source: Rc<FakeSource>, query: &str) -> Runtime<AppState> {
     runtime.on_key = Some(app::on_key);
     runtime.poll = Some(app::poll);
     runtime.frame(0.0);
+    let combo = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    runtime.key(key_event(&combo));
+    runtime.frame(1.0 / 60.0);
     runtime
+}
+
+#[test]
+fn a_launch_query_focuses_the_first_result_so_enter_copies() {
+    let source: Rc<dyn GifSource> = Rc::new(FakeSource::new(Vec::new()));
+    let state = AppState {
+        mode: Mode::Search,
+        query: TextEdit::new("cats"),
+        items: vec![item("first")],
+        source,
+        ..AppState::default()
+    };
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+
+    let expected = grid::cell_key(&runtime.state.items[0]);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some(expected.as_str())
+    );
 }
 
 fn press_enter(runtime: &mut Runtime<AppState>) {
@@ -107,7 +163,11 @@ fn enter_shows_searching_then_loads_page_one_and_moves_focus_to_the_grid() {
     assert_eq!(runtime.state.items.len(), 1);
     assert_eq!(runtime.state.items[0].id, "a");
     assert_eq!(runtime.state.mode, Mode::Search);
-    assert_eq!(runtime.presented_focus_key(), Some("grid"));
+    let first = grid::cell_key(&runtime.state.items[0]);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some(first.as_str())
+    );
     assert!(footer_text(&runtime).contains("Copy"), "hints returned");
 }
 
@@ -288,4 +348,71 @@ fn emptying_the_field_in_search_mode_returns_home_without_a_request() {
 
     assert_eq!(runtime.state.mode, Mode::Home);
     assert_eq!(fake.calls().len(), 1, "no new request");
+}
+
+#[test]
+fn a_landed_page_downloads_its_sm_thumbnails() {
+    let mut result = item("a");
+    result.thumb.url = "https://example.test/a-sm.gif".to_string();
+    let fake = Rc::new(FakeSource::new(vec![Ok(Page {
+        items: vec![result],
+        has_next: false,
+    })]));
+    let mut runtime = runtime_with(fake.clone(), "cats");
+
+    press_enter(&mut runtime);
+    frame(&mut runtime);
+
+    assert_eq!(
+        *fake.downloads.borrow(),
+        ["https://example.test/a-sm.gif"],
+        "the sm thumbnail is fetched through the source"
+    );
+    assert_eq!(
+        runtime.state.items[0].thumb_bytes.as_deref(),
+        Some([1u8, 2, 3].as_slice())
+    );
+}
+
+#[test]
+fn clearing_the_query_restores_the_library_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    library
+        .add_bytes("saved", "Saved", Kind::Gif, 1, 1, Source::Remote, 1, b"gif")
+        .unwrap();
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["remote"], false))]));
+    let source: Rc<dyn GifSource> = fake.clone();
+    let mut state = AppState {
+        query: TextEdit::new("cats"),
+        source,
+        library: Some(library),
+        ..AppState::default()
+    };
+    app::refresh_home(&mut state);
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    let combo = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    runtime.key(key_event(&combo));
+    runtime.frame(1.0 / 60.0);
+    press_enter(&mut runtime);
+    frame(&mut runtime);
+    let ids = |runtime: &Runtime<AppState>| -> Vec<String> {
+        runtime
+            .state
+            .items
+            .iter()
+            .map(|item| item.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&runtime), ["remote"]);
+
+    runtime.update(|state, _| state.query = TextEdit::new(""));
+    for _ in 0..3 {
+        frame(&mut runtime);
+    }
+
+    assert_eq!(ids(&runtime), ["saved"], "the library grid is restored");
 }

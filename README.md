@@ -40,6 +40,22 @@ Colours are `#rrggbb` only. Every configurable binding, its accepted syntax and 
 is documented in [`docs/keybinds.md`](docs/keybinds.md); footer hints are rendered from the
 configured bindings.
 
+## Library
+
+Copied GIFs and first-frame WebP images are saved in the library:
+
+- default: `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`);
+- override with `library_path = "/absolute/path"` in the config. `~` and `$HOME` prefixes are
+  accepted; relative paths are rejected. The directory is created on first use and holds the
+  media files plus `manifest.json`.
+
+Changing `library_path` never moves or deletes existing media: the new directory starts empty
+and the old one is left untouched. A synced folder such as
+`library_path = "~/Seafile/Pictures/gifs"` works the same way. Copy-once files live in the
+system temporary directory (`<tmp>/gif-search`) so pasted file references survive the app.
+
+The config does not seed `library_path`; when the key is absent the default location is used.
+
 ## Usage
 
 ```sh
@@ -48,9 +64,14 @@ gif cats and dogs   # start a Klipy search immediately
 gif --version       # print the version and exit
 ```
 
-Type to filter the home screen. Press `Enter` to search Klipy; results paginate as you reach
-the bottom. Use the configured movement keys to move the selection, the search key to focus
+Type to filter once the search box has focus. Press `Enter` to search Klipy; results paginate as you
+reach the bottom. Use the configured movement keys to move the selection, the search key to focus
 the search box, and the quit key to quit. See [`docs/keybinds.md`](docs/keybinds.md).
+
+On a result (or a library item), `Enter` copies the GIF, `Ctrl+Enter` copies it without saving
+to the library, `Shift+Enter` copies an image of its first frame as lossy WebP, and
+`Ctrl+Shift+Enter` copies that image without saving. A successful copy closes the window.
+The footer shows the current status (`Copying GIF…`, `GIF copied`, `Creating image…`, …).
 
 ## Development
 

@@ -1,5 +1,9 @@
 # Phase 1 — work order
 
+**Status: complete.** Implemented and squash-merged into `feat/rust-rewrite` (`f21ecf1`).
+Kept as the reference for how phase work is written; new work goes in
+[`docs/phase-2-todo.md`](phase-2-todo.md).
+
 Read [`docs/spec.md`](spec.md) first; it is the product truth. This file is the phase-1
 execution plan: what to build, in what order, and the tests that must exist before each
 piece of code. `spec.md` wins on behaviour; this file wins on sequencing.
@@ -84,8 +88,8 @@ tested with in-module `#[cfg(test)]` unit tests.
      `cargo test --test no_hardcoded_colors`), `setup`, `install`, `uninstall`;
    - every recipe has a `#` comment (that is the `just --list` description);
    - recipes exit non-zero on failure, no `|| true`, no prompts.
-2. `.githooks/pre-commit`: `#!/bin/sh` + `set -eu` + `just lint`.
-3. `just setup`: `chmod +x` the hook and set `git config core.hooksPath .githooks`.
+2. `.githooks/pre-commit`: `#!/bin/sh` + `set -eu` + `just lint && just test`.
+3. `just setup`: `cargo fetch`, `chmod +x` the hook and set `git config core.hooksPath .githooks`.
 4. Replace `.opencode/skills/testing/SKILL.md` with the real conventions: test layout,
    `just test`, fixtures, headless `Runtime` usage, "no network in tests".
 
@@ -104,8 +108,9 @@ formatting edit is refused by the hook; `git config core.hooksPath` is `.githook
 
 1. Add `rune` with the pinned `rev` and the full patch block.
 2. `main.rs`: `rune::run(AppSpec::<AppState> { .. })` with a window titled `gif-search`,
-   default size `1040×720`, one static view (title text + empty grid placeholder).
-   Keep `--version` working before Rune starts.
+   sized from `app::WINDOW_SIZE` (keep the value in that one constant; `main` and every test
+   read it), one static view (title text + empty grid placeholder). Keep `--version` working
+   before Rune starts.
 3. Register headless scenes for tests (`scenes: &[("default", ...)]`).
 
 **Tests first (`tests/ui_smoke.rs`):**
@@ -115,8 +120,8 @@ formatting edit is refused by the hook; `git config core.hooksPath` is `.githook
 - `cargo test` passes with no `DISPLAY` / `WAYLAND_DISPLAY` set.
 
 **Done when:** `just run` opens a window; `--snap /tmp/p1.png --size 1040x720 --settle`
-renders; `--tree` shows the search box, grid and footer. Record the working dependency
-block, `AppSpec` shape and the headless `Runtime` pattern in the `rune` skill.
+renders; `--tree /tmp/tree.json` shows the search box, grid and footer. Record the working
+dependency block, `AppSpec` shape and the headless `Runtime` pattern in the `rune` skill.
 
 **Risk:** Rune is pre-release. If the pinned `rev` no longer compiles, report the exact
 error before changing the revision. Do not silently bump.
@@ -133,12 +138,14 @@ binding), `Config::load(path) -> Result<Config, ConfigError>` and
 `Config::load_with_env(path, env: &dyn Fn(&str) -> Option<String>)`.
 
 **Tests first (`tests/config.rs`, `tempfile`):**
-- missing file → file created, contains every top-level key, `[colors]` and `[keybinds]`
-  table with all defaults; returned config equals `Config::default()`.
+- missing file → file created and reloads to `Config::default()`; assert the `[colors]` and
+  `[keybinds]` tables and every role/action name, with names and values pulled from
+  `palette::DEFAULTS` / `keybinds::DEFAULTS` — never a literal default list.
 - `KLIPY_API_KEY` beats the file value; the env value is never written into the file.
-- missing `per_page` in an existing file is inserted with `24`; file is rewritten.
-- `per_page = 1` → clamped to `8`; `per_page = 999` → clamped to `50`; clamped value is
-  persisted.
+- missing `per_page` in an existing file is inserted with `config::DEFAULT_PER_PAGE`; file is
+  rewritten.
+- `per_page = 1` → clamped to `config::MIN_PER_PAGE`; `per_page = 999` → clamped to
+  `config::MAX_PER_PAGE`; clamped value is persisted.
 - comments and unknown keys survive the seed rewrite byte-for-byte around the inserted
   keys (assert on file contents).
 - existing values are not overwritten.
@@ -181,13 +188,15 @@ binding), `Config::load(path) -> Result<Config, ConfigError>` and
 - A combo is a string or an array; both forms parse.
 
 **Tests first:**
-- every default parses and renders the expected Linux string.
-- `"ctrl+d"` does not match `d` alone, nor `ctrl+shift+d`.
-- `"h"` matches the `h` key with no modifiers.
+- every action has at least one default, and each default matches the event built from that
+  same combo (`Keybinds::default()` / `keybinds::DEFAULTS` are the only source).
+- an explicit combo matches exactly: `"ctrl+d"` matches Ctrl+D and not a bare `d` or
+  `ctrl+shift+d` (one transform test, not a default assertion).
 - duplicates across actions → `ConfigError::DuplicateBinding`, naming both actions.
 - unknown action name in the file → error, not ignored.
 - unknown modifier (`hyper+enter`) and unknown key (`enterprise`) → error naming the key.
-- macOS rendering of `copy_once` is a single glyph cluster (`⌃↵`), Linux is `Ctrl+Enter`.
+- an explicit `ctrl+enter` renders as one glyph cluster on macOS (`⌃↵`) and `Ctrl+Enter` on
+  Linux; never assert a default action's rendered string.
 
 ---
 
@@ -354,7 +363,8 @@ in tests. `Page { items: Vec<GifResult>, has_next: bool }`,
   `~/.local/share/applications/gif.desktop` pointing at it.
 - `just uninstall` removes both, idempotently.
 - README: Klipy-only provider, API-key flow, ImageMagick + clipboard requirements,
-  `just` commands.
+  `just` commands, and a link to `docs/keybinds.md` for bindings (do not copy values or
+  repeat behaviour that lives in code).
 
 **Done when:** `just install && gif --version` works, `gif` launches from the desktop
 entry, `just lint` and `just test` are green, and the app has been run by hand with a real

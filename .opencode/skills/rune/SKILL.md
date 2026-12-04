@@ -15,10 +15,17 @@ expect `dev` to move.
 - Components (`rune-kit`): <https://github.com/anomalyco/rune/blob/dev/crates/rune-kit/README.md>
 - CLI (`rune new`, `rune dev`, `rune check`): <https://github.com/anomalyco/rune/blob/dev/crates/rune-cli/README.md>
 
-When the local examples are more useful than the remote docs, clone the repo and read
-`examples/hello` (smallest app), `examples/settings` (full window, menus), and
-`examples/kit-gallery` (every component). Prefer copying patterns from examples over
-inventing API.
+When the local examples are more useful than the remote docs, read the checkout Cargo already
+made at the pinned revision — it is the exact code you compile against:
+
+```sh
+RUNE_SRC=$(ls -d ~/.cargo/git/checkouts/rune-*/f80b698)
+grep -rn "pub fn cursor" "$RUNE_SRC/crates/rune/src"
+sed -n '1,120p' "$RUNE_SRC/examples/hello/src/main.rs"
+```
+
+Prefer `examples/hello` (smallest app), `examples/settings` (full window, menus), and
+`examples/kit-gallery` (every component) over inventing API.
 
 ## Depending on Rune
 
@@ -177,6 +184,10 @@ $B --tree /tmp/tree.json --settle                       # element/layout/a11y tr
 $B --script script.json --frames 24 --every 3 --strip /tmp/strip.png
 ```
 
+`--tree` **takes the path as its value**: `--tree --scene home` consumes `--scene` as the
+output filename and silently creates a file called `--scene`. Always pass a path, and put
+`--tree /tmp/tree.json` after flags whose values are separate (`--scene`, `--size`).
+
 Then actually look at the PNG (open the file) and inspect the tree for the elements you
 expect. `--tree` also includes the accessibility tree, so it catches missing `.label`/
 `.role`, focus issues, and zero-size layout (a common flex/scroll bug).
@@ -281,6 +292,43 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - `tok::theme(dark)` gives `bg, card, text, text_secondary, separator, …`. Phase 1 uses it only
   as scaffolding until the palette lands.
 
+## Images in the grid (verified at this rev, phase 2)
+
+- Create the cache once in `AppSpec::setup`: `setup: Some(app::setup)` and
+  `pub fn setup(state: &mut AppState, waker: rune::Waker) {
+      if state.images.is_none() { state.images = Some(ImageCache::new(waker)); }
+  }`.
+  `Runtime` has no setup hook, so headless tests call `app::setup(&mut state, Arc::new(|| {}))`
+  before `Runtime::new`.
+- A local handle is `ImageCache::file(path, size_pt, scale)`. **`ImageCache::url` is web-only**:
+  on native it errors with "only web fetches URLs; on native fetch the bytes and call
+  `ImageCache::load`". Download the `sm` thumbnail through `GifSource::download` when the page
+  lands, keep the bytes on the result (`thumb_bytes: Option<Arc<[u8]>>`), then paint
+  `cache.load(bytes.clone())`. Klipy's thumbnails can be ~1 MB animated GIFs, so headless snaps
+  may still show the placeholder before the decode worker finishes. `file` ignores `size_pt` for decoding but includes it
+  in the content key, so the view and a test must pass the **same** size and scale to share one
+  decode. This repo exposes `grid::local_image(cache, path, scale)` using `grid::IMAGE_POINT_SIZE`.
+- Paint with `el().size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill)`. Size the element to
+  the source aspect ratio yourself (`fit`), then `rt.presented(key)` asserts the real ratio;
+  `SurfaceFit::Fit` letterboxes inside an element rect and hides the painted ratio.
+- Readiness: `Image::size()` is `None` while pending and on error; `is_ready()` is true for both
+  a successful decode and a failed one, so check `error().is_none()` as well. `wait()` blocks in
+  a test and returns the decoded `[w, h]`; it is only for tests/fixtures.
+- Decode timing gotcha: dropping the last `Image` handle releases the cache entry. A test that
+  waits on its own handle then drops it before `rt.frame` makes the view request a fresh,
+  still-pending decode and the image never appears. Keep the handles in a `Vec` alive across
+  `rt.update(..); rt.frame(0.0);`, then drop them.
+- Animated GIF/WebP/APNG decode on the cache worker; `Image::is_animated()` is the observable
+  framework fact. Frames advance only while the element is drawn in a shown window (off-screen
+  cells pause) — that is Rune behaviour; do not build a timer or a manual pause in app code.
+- Keep the `pixels_fit(image.pixels(), ..)` element in the tree **while pending** (size it to the
+  max box until `size()` is known). The Pixels keep the decode alive; if a pending image paints
+  nothing and is dropped, its cache entry dies and the decode restarts forever.
+- `rt.presented(key)` samples the animated spring, so after a pending→ready size change it reads
+  an in-between rect for several frames. Either call `rt.update(|_, tx| tx.instant())` before
+  the commit (works in tests) or advance until settled. The manual `--snap` needs
+  `--frames 12 --at 0.2` (one frame is captured before the decode worker finishes).
+
 ## Escape and quitting (verified)
 
 - Escape while a text field is focused must be handled with `.on_input_key(|s, ev, tx| …)`;
@@ -307,6 +355,17 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   `generation == state.generation`; expose it so tests can inject an old generation.
 - Status messages stay up by setting `status_until = f64::INFINITY` while a request is
   pending; `poll` clears them when finished or when the timeout passes.
+
+## Copy keys on the grid (verified, phase 2)
+
+- A focused scroll viewport (`.key("grid")`) does **not** deliver `Return` to the root `on_key`;
+  Rune's focused row/scroll Return activation wins. Put `.on_key(crate::app::on_key)` on the
+  **cell** element (role `option`, `focusable`) and move focus to the first cell after a page
+  lands (`tx.focus(grid::cell_key(item), false)`), not to the viewport. `presented_focus_key()`
+  then reports `cell-<id>` (or `cell-<id>-<ext>` for library variants).
+- `.on_key_preview`/root preview was not enough to beat the row activation; the cell handler is
+  the reliable route. Keep the root `col().on_key(on_key)` as the unfocused/fallback path.
+- A focused text field still owns `Enter` (`on_submit`), so search submission is unchanged.
 
 ## Cursors and pointer affordance (verified)
 

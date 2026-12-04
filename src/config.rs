@@ -20,6 +20,8 @@ pub const MAX_PER_PAGE: u32 = 50;
 pub struct Config {
     pub api_key: Option<String>,
     pub per_page: u32,
+    /// Optional, never seeded; resolved to a directory by [`crate::library::paths`].
+    pub library_path: Option<String>,
     pub colors: Palette,
     pub keybinds: Keybinds,
 }
@@ -29,6 +31,7 @@ impl Default for Config {
         Self {
             api_key: None,
             per_page: DEFAULT_PER_PAGE,
+            library_path: None,
             colors: Palette::default(),
             keybinds: Keybinds::default(),
         }
@@ -314,12 +317,25 @@ fn read_config(
         .filter(|value| !value.is_empty())
         .or(file_key);
 
+    let library_path = match document.get("library_path") {
+        None => None,
+        Some(item) => Some(
+            item.as_str()
+                .ok_or_else(|| ConfigError::InvalidValue {
+                    key: "library_path".to_string(),
+                    expected: "a string",
+                })?
+                .to_string(),
+        ),
+    };
+
     let colors = read_colors(document)?;
     let keybinds = read_keybinds(document)?;
 
     Ok(Config {
         api_key,
         per_page,
+        library_path,
         colors,
         keybinds,
     })

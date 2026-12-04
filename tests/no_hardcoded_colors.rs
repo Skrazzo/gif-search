@@ -190,12 +190,12 @@ fn mask_comments(source: &str) -> String {
 #[test]
 fn reports_hex_literals_outside_comments() {
     let path = Path::new("src/app.rs");
-    let findings = findings_in(path, "fn main() {\n    el().fill(\"#1e1e2e\");\n}\n");
+    let findings = findings_in(path, "fn main() {\n    el().fill(\"#123456\");\n}\n");
 
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].path, PathBuf::from(path));
     assert_eq!(findings[0].line, 2);
-    assert_eq!(findings[0].literal, "#1e1e2e");
+    assert_eq!(findings[0].literal, "#123456");
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn reports_colour_constructors() {
 #[test]
 fn comments_are_not_paint() {
     let source = "\
-// #1e1e2e and rgb(1, 2, 3)
+// #123456 and rgb(1, 2, 3)
 fn main() {}
 /* #ff0000 in a block comment */
 ";
@@ -230,7 +230,7 @@ fn reports_the_correct_line_and_path() {
 
 #[test]
 fn the_palette_module_is_the_only_exemption() {
-    let source = "const BACKGROUND: &str = \"#1e1e2e\";\n";
+    let source = "const BACKGROUND: &str = \"#123456\";\n";
     assert_eq!(
         findings_in(Path::new("src/theme/palette.rs"), source),
         [],

@@ -24,3 +24,12 @@ accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f80b6982
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
 accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
+
+# Full DWARF (the default) was ~84% of every artifact: 650MB test binaries and
+# 21G of target/debug. Line tables keep file:line in backtraces at a fraction.
+[profile.dev]
+debug = "line-tables-only"
+
+# Build scripts and proc macros are never worth debugging.
+[profile.dev.build-override]
+debug = false

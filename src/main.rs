@@ -15,6 +15,7 @@ fn main() {
         scenes: &[("home", |state: &mut AppState| state.mode = Mode::Home)],
         on_key: Some(app::on_key),
         poll: Some(app::poll),
+        setup: Some(app::setup),
         ..AppSpec::new(
             "gif-search",
             app::WINDOW_SIZE,

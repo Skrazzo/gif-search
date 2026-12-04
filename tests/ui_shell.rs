@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::keybinds::{Action, Combo, ComboKey, Keybinds};
-use gif_search::klipy::{GifResult, GifSource, KlipyError, Media, Page};
+use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
 use gif_search::ui::grid;
 use rune::{Cursor, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
@@ -25,8 +25,7 @@ fn item(id: &str, title: &str) -> GifResult {
     GifResult {
         id: id.to_string(),
         title: title.to_string(),
-        thumb: Media::default(),
-        copy: Media::default(),
+        ..GifResult::default()
     }
 }
 
@@ -337,6 +336,33 @@ fn escape_in_the_search_field_returns_home_and_clears_the_query() {
     assert_eq!(runtime.state.mode, Mode::Home);
     assert!(runtime.state.query.text.is_empty());
     assert!(runtime.find("cell-b").is_some(), "the full list is back");
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some("cell-a"),
+        "Escape returns focus to the grid"
+    );
+}
+
+#[test]
+fn the_selected_cell_gets_the_accent_border() {
+    let mut state = state_with(vec![item("a", "Cat"), item("b", "Dog")]);
+    state.selected = 1;
+    let runtime = runtime(state);
+    let accent = runtime.state.config.colors.accent;
+
+    let selected = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("cell-b"))
+        .expect("selected cell");
+    let other = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("cell-a"))
+        .expect("other cell");
+
+    assert_eq!(selected.border_color, Some(accent));
+    assert_eq!(other.border_color, None);
 }
 
 #[test]

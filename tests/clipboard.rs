@@ -1,0 +1,253 @@
+//! Clipboard backends, URI payloads and failure mapping. No real tool is ever executed.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gif_search::clipboard::{Clipboard, ClipboardError, SystemClipboard, uri_list};
+use gif_search::command::{CommandError, CommandRunner};
+use gif_search::library::file_url;
+use gif_search::requirements::{Os, Session};
+use tempfile::TempDir;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Call {
+    program: String,
+    args: Vec<String>,
+    stdin: Vec<u8>,
+}
+
+#[derive(Default)]
+struct FakeRunner {
+    calls: RefCell<Vec<Call>>,
+    responses: RefCell<VecDeque<Result<(), CommandError>>>,
+}
+
+impl FakeRunner {
+    fn with(responses: Vec<Result<(), CommandError>>) -> Self {
+        Self {
+            calls: RefCell::new(Vec::new()),
+            responses: RefCell::new(responses.into()),
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.borrow().clone()
+    }
+}
+
+impl CommandRunner for FakeRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        stdin: &[u8],
+        _timeout: Duration,
+    ) -> Result<(), CommandError> {
+        self.calls.borrow_mut().push(Call {
+            program: program.to_string(),
+            args: args.to_vec(),
+            stdin: stdin.to_vec(),
+        });
+        self.responses.borrow_mut().pop_front().unwrap_or(Ok(()))
+    }
+}
+
+fn clipboard(os: Os, session: Session, runner: Rc<FakeRunner>) -> SystemClipboard {
+    SystemClipboard::new(os, session, runner)
+}
+
+fn path_with_space(dir: &TempDir) -> std::path::PathBuf {
+    dir.path().join("my gif.gif")
+}
+
+#[test]
+fn a_path_with_a_space_becomes_one_percent_encoded_file_uri_and_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_with_space(&dir);
+    let runner = Rc::new(FakeRunner::default());
+    let clipboard = clipboard(Os::Linux, Session::Wayland, runner.clone());
+
+    clipboard.copy_file(&path).unwrap();
+
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    let expected = format!("{}\n", file_url(&path));
+    assert_eq!(String::from_utf8(calls[0].stdin.clone()).unwrap(), expected);
+    assert!(calls[0].stdin.ends_with(b"\n"));
+    assert!(!calls[0].stdin[..calls[0].stdin.len() - 1].contains(&b'\n'));
+}
+
+#[test]
+fn reserved_filename_characters_cannot_inject_arguments_or_a_newline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bad #?&;$ \" ' \nname.gif");
+    let runner = Rc::new(FakeRunner::default());
+    let clipboard = clipboard(Os::Linux, Session::Wayland, runner.clone());
+
+    clipboard.copy_file(&path).unwrap();
+
+    let call = &runner.calls()[0];
+    assert_eq!(call.program, "wl-copy");
+    assert_eq!(call.args, ["--type", "text/uri-list"]);
+    assert_eq!(call.stdin.iter().filter(|byte| **byte == b'\n').count(), 1);
+    assert_eq!(
+        String::from_utf8(call.stdin.clone()).unwrap(),
+        uri_list(&path)
+    );
+}
+
+#[test]
+fn a_wayland_session_uses_wl_copy_with_the_uri_list_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Rc::new(FakeRunner::default());
+    let clipboard = clipboard(Os::Linux, Session::Wayland, runner.clone());
+
+    clipboard.copy_file(&path_with_space(&dir)).unwrap();
+
+    let call = &runner.calls()[0];
+    assert_eq!(call.program, "wl-copy");
+    assert_eq!(call.args, ["--type", "text/uri-list"]);
+}
+
+#[test]
+fn an_x11_session_uses_xclip_with_the_uri_list_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Rc::new(FakeRunner::default());
+    let clipboard = clipboard(Os::Linux, Session::X11, runner.clone());
+
+    clipboard.copy_file(&path_with_space(&dir)).unwrap();
+
+    let call = &runner.calls()[0];
+    assert_eq!(call.program, "xclip");
+    assert_eq!(
+        call.args,
+        ["-selection", "clipboard", "-t", "text/uri-list", "-i"]
+    );
+}
+
+#[test]
+fn an_x11_session_falls_back_to_xsel_when_xclip_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::NotFound {
+        program: "xclip".to_string(),
+    })]));
+    let clipboard = clipboard(Os::Linux, Session::X11, runner.clone());
+
+    clipboard.copy_file(&path_with_space(&dir)).unwrap();
+
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].program, "xsel");
+    assert_eq!(calls[1].args, ["--clipboard", "--input"]);
+}
+
+#[test]
+fn macos_uses_osascript_with_a_posix_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_with_space(&dir);
+    let runner = Rc::new(FakeRunner::default());
+    let clipboard = clipboard(Os::MacOs, Session::Wayland, runner.clone());
+
+    clipboard.copy_file(&path).unwrap();
+
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].program, "osascript");
+    let script = calls[0].args.join(" ");
+    assert!(script.contains("POSIX file"), "{script}");
+    assert!(
+        script.contains(&path.to_string_lossy().to_string()),
+        "{script}"
+    );
+}
+
+#[test]
+fn macos_escapes_quotes_and_backslashes_in_the_path() {
+    let path = Path::new("/tmp/a \"quoted\" \\ name.gif");
+    let runner = Rc::new(FakeRunner::default());
+    let clipboard = clipboard(Os::MacOs, Session::Wayland, runner.clone());
+
+    clipboard.copy_file(path).unwrap();
+
+    assert_eq!(
+        runner.calls()[0].args,
+        [
+            "-e",
+            "set the clipboard to (POSIX file \"/tmp/a \\\"quoted\\\" \\\\ name.gif\")"
+        ]
+    );
+}
+
+#[test]
+fn an_x11_failure_other_than_not_found_does_not_fall_back_to_xsel() {
+    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::Failed {
+        program: "xclip".to_string(),
+        status: 1,
+        stderr: "cannot open display".to_string(),
+    })]));
+    let clipboard = clipboard(Os::Linux, Session::X11, runner.clone());
+
+    let error = clipboard.copy_file(Path::new("/tmp/a.gif")).unwrap_err();
+
+    assert!(matches!(error, ClipboardError::Failed { .. }), "{error:?}");
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1, "xsel must not run after a failed xclip");
+    assert_eq!(calls[0].program, "xclip");
+}
+
+#[test]
+fn a_missing_tool_is_an_error_naming_the_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::NotFound {
+        program: "wl-copy".to_string(),
+    })]));
+    let clipboard = clipboard(Os::Linux, Session::Wayland, runner);
+
+    let error = clipboard.copy_file(&path_with_space(&dir)).unwrap_err();
+
+    assert_eq!(
+        error,
+        ClipboardError::Missing {
+            tool: "wl-copy".to_string()
+        }
+    );
+    assert!(error.to_string().contains("wl-copy"));
+}
+
+#[test]
+fn a_non_zero_exit_carries_the_tools_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::Failed {
+        program: "wl-copy".to_string(),
+        status: 1,
+        stderr: "cannot connect to display".to_string(),
+    })]));
+    let clipboard = clipboard(Os::Linux, Session::Wayland, runner);
+
+    let error = clipboard.copy_file(&path_with_space(&dir)).unwrap_err();
+
+    assert!(error.to_string().contains("cannot connect to display"));
+    assert!(
+        error.to_string().contains("wl-copy"),
+        "the message names the tool: {error}"
+    );
+}
+
+#[test]
+fn a_failure_never_panics() {
+    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::Io {
+        program: "wl-copy".to_string(),
+        message: "broken pipe".to_string(),
+    })]));
+    let clipboard = clipboard(Os::Linux, Session::Wayland, runner);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        clipboard.copy_file(Path::new("x.gif"))
+    }));
+
+    assert!(result.is_ok());
+    assert!(result.unwrap().is_err());
+}

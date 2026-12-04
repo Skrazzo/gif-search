@@ -1,0 +1,164 @@
+//! Library path expansion, validation and directory creation.
+//!
+//! The path comes from `library_path` in the config or, when absent, from
+//! `$XDG_STATE_HOME/gif-search` (falling back to `$HOME/.local/state/gif-search`).
+
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+/// Directory name inside `$XDG_STATE_HOME` (or `$HOME/.local/state`).
+pub const DEFAULT_NAME: &str = "gif-search";
+
+/// Why a library path could not be used. Every variant names the offending value or path.
+#[derive(Debug)]
+pub enum LibraryPathError {
+    Relative { value: String },
+    NoHome,
+    NotADirectory { path: PathBuf, value: String },
+    Unwritable { path: PathBuf },
+    Create { path: PathBuf, source: io::Error },
+}
+
+impl std::fmt::Display for LibraryPathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LibraryPathError::Relative { value } => write!(
+                f,
+                "library_path {value:?} must be an absolute path or start with ~ or $HOME"
+            ),
+            LibraryPathError::NoHome => {
+                write!(f, "cannot resolve library_path: HOME is not set")
+            }
+            LibraryPathError::NotADirectory { path, value } => write!(
+                f,
+                "library_path {value:?} points at {}, which is not a directory",
+                path.display()
+            ),
+            LibraryPathError::Unwritable { path } => {
+                write!(f, "library path {} is not writable", path.display())
+            }
+            LibraryPathError::Create { path, source } => {
+                write!(
+                    f,
+                    "cannot create library directory {}: {source}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for LibraryPathError {}
+
+/// Expands, normalises, validates and creates the library directory.
+///
+/// Accepts an absolute path or one starting with `~`/`$HOME`; relative values are refused so
+/// the app never silently falls back to the default.
+pub fn resolve(
+    configured: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<PathBuf, LibraryPathError> {
+    let path = match configured {
+        Some(value) => expand(value, env)?,
+        None => default_path(env)?,
+    };
+    let path = normalize(path);
+
+    if !path.is_absolute() {
+        return Err(LibraryPathError::Relative {
+            value: configured.unwrap_or_default().to_string(),
+        });
+    }
+
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => {
+            if !is_writable(&path, &meta) {
+                return Err(LibraryPathError::Unwritable { path });
+            }
+        }
+        Ok(_) => {
+            return Err(LibraryPathError::NotADirectory {
+                path: path.clone(),
+                value: configured.unwrap_or_default().to_string(),
+            });
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(&path).map_err(|source| LibraryPathError::Create {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        Err(source) => {
+            return Err(LibraryPathError::Create { path, source });
+        }
+    }
+
+    Ok(path)
+}
+
+fn default_path(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, LibraryPathError> {
+    if let Some(state) = env("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(state).join(DEFAULT_NAME));
+    }
+    let home = env("HOME")
+        .filter(|value| !value.is_empty())
+        .ok_or(LibraryPathError::NoHome)?;
+    Ok(PathBuf::from(home)
+        .join(".local")
+        .join("state")
+        .join(DEFAULT_NAME))
+}
+
+fn expand(value: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, LibraryPathError> {
+    let home = || {
+        env("HOME")
+            .filter(|home| !home.is_empty())
+            .ok_or(LibraryPathError::NoHome)
+    };
+
+    if value == "~" {
+        return Ok(PathBuf::from(home()?));
+    }
+    if let Some(rest) = value.strip_prefix("~/") {
+        return Ok(PathBuf::from(home()?).join(rest));
+    }
+    if value == "$HOME" {
+        return Ok(PathBuf::from(home()?));
+    }
+    if let Some(rest) = value.strip_prefix("$HOME/") {
+        return Ok(PathBuf::from(home()?).join(rest));
+    }
+    Ok(PathBuf::from(value))
+}
+
+/// Removes `.` components and resolves `..` lexically, without touching the filesystem.
+fn normalize(path: PathBuf) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let was_normal = matches!(out.components().next_back(), Some(Component::Normal(_)));
+                if was_normal {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn is_writable(_path: &Path, meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o222 != 0
+}
+
+#[cfg(not(unix))]
+fn is_writable(_path: &Path, meta: &fs::Metadata) -> bool {
+    !meta.permissions().readonly()
+}

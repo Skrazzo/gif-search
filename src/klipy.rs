@@ -3,8 +3,13 @@
 //! Transport is split from parsing (`parse_search_response`) so tests use fixtures and never
 //! hit the network. Error messages must never contain the API key.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
+
+use crate::library::Kind;
 
 const SEARCH_ENDPOINT: &str = "https://api.klipy.com/api/v1/{key}/gifs/search";
 
@@ -23,6 +28,12 @@ pub struct GifResult {
     pub title: String,
     pub thumb: Media,
     pub copy: Media,
+    /// A library media file, when this result is a home-screen item.
+    pub file: Option<PathBuf>,
+    /// The library variant, when `file` is set.
+    pub kind: Option<Kind>,
+    /// Fetched thumbnail bytes for a remote result (Rune's native cache cannot fetch URLs).
+    pub thumb_bytes: Option<Arc<[u8]>>,
 }
 
 /// One page of results.
@@ -62,6 +73,13 @@ impl std::error::Error for KlipyError {}
 /// The search transport boundary, so tests never touch the network.
 pub trait GifSource {
     fn search(&self, query: &str, page: u32, per_page: u32) -> Result<Page, KlipyError>;
+
+    /// Fetches a GIF's bytes. Fakes override this; the empty source has nothing to fetch.
+    fn download(&self, url: &str) -> Result<Vec<u8>, KlipyError> {
+        Err(KlipyError::message(format!(
+            "downloads are not supported for {url}"
+        )))
+    }
 }
 
 /// A source that always returns an empty page, used before a real client is wired.
@@ -115,6 +133,25 @@ impl GifSource for HttpSource {
             }
             Err(ureq::Error::Status(status, _)) => Err(KlipyError::http(status)),
             Err(ureq::Error::Transport(_)) => Err(KlipyError::message("could not reach Klipy")),
+        }
+    }
+
+    fn download(&self, url: &str) -> Result<Vec<u8>, KlipyError> {
+        use std::io::Read;
+
+        match ureq::get(url).set("User-Agent", &Self::user_agent()).call() {
+            Ok(response) => {
+                let mut bytes = Vec::new();
+                response
+                    .into_reader()
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| KlipyError::message("could not read the GIF"))?;
+                Ok(bytes)
+            }
+            Err(ureq::Error::Status(status, _)) => Err(KlipyError::http(status)),
+            Err(ureq::Error::Transport(_)) => {
+                Err(KlipyError::message("could not download the GIF"))
+            }
         }
     }
 }
@@ -209,6 +246,9 @@ impl Item {
             title,
             thumb,
             copy,
+            file: None,
+            kind: None,
+            thumb_bytes: None,
         })
     }
 }

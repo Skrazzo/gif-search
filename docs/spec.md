@@ -19,8 +19,9 @@ Done means every checkbox below is satisfied, `just lint` and `just test` pass, 
 
 ## Terms
 
-- **Library** — persistent local media at `$XDG_DATA_HOME/gif-search` (default
-  `~/.local/share/gif-search`). Previously called the cache; the code module may still be
+- **Library** — the persistent local media directory and its `manifest.json`. Default
+  `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`), overridable with
+  `library_path` in the config. Previously called the cache; the code module may still be
   named `library`.
 - **Home screen** — the grid of library items, shown at launch.
 - **Search mode** — the grid of Klipy results after submitting a query.
@@ -58,10 +59,13 @@ Done means every checkbox below is satisfied, `just lint` and `just test` pass, 
 - [ ] Config file lives at `~/.config/gif-search/config.toml`.
 - [ ] `api_key` setting; the `KLIPY_API_KEY` environment variable takes precedence and is never written back to the file.
 - [ ] `per_page` setting, default 24, clamped to 8–50 (Klipy's API minimum and maximum).
+- [ ] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected.
+- [ ] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
+- [ ] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
 - [ ] The file is read once at startup; edits require a restart.
 - [ ] A missing file is created with every default section filled in.
 - [ ] When the file exists, missing keys are filled with their defaults and written back; existing values, unknown keys, and comments are preserved (use `toml_edit`).
-- [ ] Malformed TOML, unreadable files, invalid hex colours, invalid keybindings, and duplicate bindings produce a blocking error modal naming the file and the problem; the app does not silently fall back.
+- [ ] Malformed TOML, unreadable files, invalid hex colours, invalid keybindings, duplicate bindings, and an invalid `library_path` produce a blocking error modal naming the file and the problem; the app does not silently fall back.
 - [ ] No help text/exit-1 path for a missing key: the modal replaces it.
 
 ### Colours
@@ -114,6 +118,7 @@ Example file:
 ```toml
 api_key = "your-key"   # optional; KLIPY_API_KEY wins
 per_page = 24
+# library_path = "~/Seafile/Pictures/gifs"   # optional; defaults to ~/.local/state/gif-search
 
 [colors]
 background = "#1e1e2e"
@@ -170,12 +175,15 @@ quit = "esc"
 ## Home screen (library)
 
 - [ ] Launch shows library items, most recently used first.
-- [ ] Typing in the search box filters the library live, case-insensitively, against the item's title/description (imported items use their filename stem).
+- [ ] On launch the grid has focus and the search box does not: the first thing the user can do is move the selection with the configured movement bindings. Typing on the grid never enters text.
+- [ ] The search box is focused only by the `focus_search` binding (default `/`), which also selects its text. Escape then returns focus to the grid.
+- [ ] While the search box is focused, typing filters the library live, case-insensitively, against the item's title/description (imported items use their filename stem).
 - [ ] Filtering does not call the API and does not hit the network.
 - [ ] Clearing the search box returns to the full library.
 - [ ] Pressing Enter in the search box leaves the home screen and starts a Klipy search for the typed text.
-- [ ] An empty library shows an empty grid with the search box focused and the footer hints visible.
+- [ ] An empty library shows an empty grid with the grid focused (so Escape still quits and `focus_search` still works) and the footer hints visible.
 - [ ] Selection is clamped/reset when the filter changes.
+- [ ] When the search box loses focus, the filter it applied stays, and the selection is clamped to the filtered list.
 
 ## Search and pagination
 
@@ -220,7 +228,12 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 
 ## Library and compression
 
-- [ ] Library path: `$XDG_DATA_HOME/gif-search`, defaulting to `~/.local/share/gif-search`; manifest at `manifest.json` in the same directory.
+- [ ] Library path resolution: `library_path` from the config when set, otherwise `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`).
+- [ ] The library directory is created recursively on first use, along with `manifest.json`.
+- [ ] Manifest lives at `manifest.json` inside the library directory, whichever path is configured; nothing is written outside that directory except copy-once temp files.
+- [ ] Changing `library_path` never moves, copies, or deletes existing media; the new directory starts empty and the old directory is left untouched (it can be pointed at again later).
+- [ ] Two configured libraries are never merged; the manifest is per directory.
+- [ ] A synced folder (e.g. `~/Seafile/Pictures/gifs`) works as a library path: only relative reads/writes inside that directory are used, nothing assumes the default location.
 - [ ] No migration from the old `~/.cache/gif-search`; the new app starts with an empty library.
 - [ ] Manifest records recency order plus id, description, thumbnail dimensions, and media type.
 - [ ] Manifest writes are atomic so a crash cannot truncate it.
@@ -257,7 +270,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 ## Other interaction
 
 - [ ] `focus_search` (default `/`) focuses the search box and selects its text.
-- [ ] Escape with the search box focused returns to the home screen (clearing the query); Escape with the grid focused quits the app.
+- [ ] Escape with the search box focused returns to the home screen, clears the query, and puts focus back on the grid; Escape with the grid focused quits the app.
 - [ ] After deleting, the home screen stays up rather than returning to the last search.
 - [ ] All user-visible key hints come from the configured bindings.
 
@@ -288,6 +301,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - **Clipboard:** Wayland and X11 on Linux, plus macOS; Windows comes later.
 - **External tools:** kitty/yazi import is removed; ImageMagick is required and checked at startup.
 - **Provider:** Klipy only; no alternatives.
+- **Library:** `library_path` in the config, defaulting to `$XDG_STATE_HOME/gif-search`; changing it never moves existing media.
 - **Identity:** keep remote ids / imported filenames as cache keys; imports resolve collisions with a numeric suffix.
 - **UI framework:** Rune, pinned to a `dev` revision with the patch block documented in the `rune` skill.
 

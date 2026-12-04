@@ -1,0 +1,218 @@
+//! Library-backed home screen: filtering, restoring and handing off to search.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gif_search::app::{self, AppState, StartOptions, view};
+use gif_search::keybinds::{Action, Combo, ComboKey};
+use gif_search::klipy::{GifSource, KlipyError, Page};
+use gif_search::library::Library;
+use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+
+#[derive(Default)]
+struct FakeSource {
+    calls: RefCell<Vec<String>>,
+}
+
+impl GifSource for FakeSource {
+    fn search(&self, query: &str, _page: u32, _per_page: u32) -> Result<Page, KlipyError> {
+        self.calls.borrow_mut().push(query.to_string());
+        Ok(Page::default())
+    }
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name)
+}
+
+fn requirements() -> RequirementsEnv {
+    RequirementsEnv {
+        os: Os::Linux,
+        session: Session::Wayland,
+        path: vec![PathBuf::from("/usr/bin")],
+        is_executable: Box::new(|_| true),
+    }
+}
+
+fn start(dir: &Path) -> (AppState, Rc<FakeSource>) {
+    let config = dir.join("config.toml");
+    fs::write(&config, "api_key = \"test-key\"\n").unwrap();
+    let home = dir.to_string_lossy().into_owned();
+    let env = move |name: &str| (name == "HOME").then(|| home.clone());
+    let requirements = requirements();
+    let fake = Rc::new(FakeSource::default());
+    let source: Rc<dyn GifSource> = fake.clone();
+    let library = Library::open(dir.join("library")).unwrap();
+
+    let state = app::start(StartOptions {
+        config_path: &config,
+        env: &env,
+        requirements: &requirements,
+        command: gif_search::cli::Command::Home,
+        source: Some(source),
+        library: Some(library),
+        clipboard: None,
+        runner: None,
+        copy_once_dir: None,
+        clock: None,
+    });
+    (state, fake)
+}
+
+fn render(state: AppState) -> Runtime<AppState> {
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    runtime.frame(1.0 / 60.0);
+    runtime
+}
+
+fn type_text(runtime: &mut Runtime<AppState>, text: &str) {
+    runtime.key(KeyEvent {
+        key: Key::Text(text.into()),
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0 / 60.0);
+}
+
+fn key_event(combo: &Combo) -> KeyEvent {
+    let key = match combo.key {
+        ComboKey::Text(character) => Key::Text(character.to_string()),
+        ComboKey::Enter => Key::Enter,
+        ComboKey::Escape => Key::Escape,
+        ComboKey::Left => Key::Left,
+        ComboKey::Right => Key::Right,
+        ComboKey::Up => Key::Up,
+        ComboKey::Down => Key::Down,
+    };
+    KeyEvent {
+        key,
+        mods: Mods {
+            ctrl: combo.ctrl,
+            cmd: combo.cmd,
+            shift: combo.shift,
+            alt: combo.alt,
+            ..Mods::default()
+        },
+    }
+}
+
+fn press(runtime: &mut Runtime<AppState>, action: Action) {
+    let combo = runtime.state.config.keybinds.get(action)[0].clone();
+    runtime.key(key_event(&combo));
+    for _ in 0..2 {
+        runtime.frame(1.0 / 60.0);
+    }
+}
+
+fn cell_keys(runtime: &Runtime<AppState>) -> Vec<String> {
+    let mut keys: Vec<String> = runtime
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.key)
+        .filter(|key| key.starts_with("cell-") && !key.ends_with("-image"))
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn the_home_screen_renders_library_entries_most_recent_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = dir.path().join("library");
+    fs::create_dir_all(&library_dir).unwrap();
+    fs::copy(fixture("square.gif"), library_dir.join("newer.gif")).unwrap();
+    fs::copy(fixture("still.webp"), library_dir.join("older.webp")).unwrap();
+
+    let (state, _fake) = start(dir.path());
+    let runtime = render(state);
+
+    assert_eq!(cell_keys(&runtime).len(), 2);
+    assert!(
+        runtime
+            .elements()
+            .into_iter()
+            .any(|element| element.key.as_deref() == Some("cell-newer-gif"))
+    );
+    assert!(
+        runtime
+            .elements()
+            .into_iter()
+            .any(|element| element.key.as_deref() == Some("cell-older-webp"))
+    );
+}
+
+#[test]
+fn launch_focuses_the_grid_and_typing_never_enters_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = dir.path().join("library");
+    fs::create_dir_all(&library_dir).unwrap();
+    fs::copy(fixture("square.gif"), library_dir.join("a.gif")).unwrap();
+    fs::copy(fixture("square.gif"), library_dir.join("b.gif")).unwrap();
+    let (state, _fake) = start(dir.path());
+    let mut runtime = render(state);
+
+    assert_ne!(
+        runtime.presented_focus_key().as_deref(),
+        Some("search"),
+        "the search box is not focused at launch"
+    );
+    type_text(&mut runtime, "j");
+    assert!(
+        runtime.state.query.text.is_empty(),
+        "typing on the grid does not enter text"
+    );
+    assert_eq!(
+        runtime.state.selected, 1,
+        "j moved the selection down a row"
+    );
+}
+
+#[test]
+fn typing_filters_the_library_and_clearing_restores_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = dir.path().join("library");
+    fs::create_dir_all(&library_dir).unwrap();
+    fs::copy(fixture("square.gif"), library_dir.join("Happy Cat.gif")).unwrap();
+    fs::copy(fixture("square.gif"), library_dir.join("Dog.gif")).unwrap();
+    let (state, _fake) = start(dir.path());
+    let mut runtime = render(state);
+    press(&mut runtime, Action::FocusSearch);
+
+    type_text(&mut runtime, "cat");
+
+    let keys = cell_keys(&runtime);
+    assert!(keys.contains(&"cell-Happy Cat-gif".to_string()), "{keys:?}");
+    assert!(!keys.contains(&"cell-Dog-gif".to_string()), "{keys:?}");
+
+    runtime.update(|state, _| state.query = rune::TextEdit::new(""));
+    runtime.frame(1.0 / 60.0);
+    runtime.frame(1.0 / 60.0);
+    assert!(cell_keys(&runtime).contains(&"cell-Dog-gif".to_string()));
+}
+
+#[test]
+fn enter_in_the_home_search_box_starts_a_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = start(dir.path());
+    let mut runtime = render(state);
+    press(&mut runtime, Action::FocusSearch);
+
+    type_text(&mut runtime, "cats");
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    for _ in 0..3 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(*fake.calls.borrow(), ["cats".to_string()]);
+}

@@ -7,8 +7,11 @@ use std::rc::Rc;
 
 use gif_search::app::{self, AppState, Mode, StartOptions, view};
 use gif_search::cli::{self, Command};
+use gif_search::clipboard::{Clipboard, FakeClipboard};
+use gif_search::command::{CommandRunner, SystemRunner};
 use gif_search::config::DEFAULT_PER_PAGE;
 use gif_search::klipy::{GifSource, KlipyError, Page};
+use gif_search::library::Library;
 use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use tempfile::TempDir;
@@ -53,10 +56,15 @@ fn start(
     let fake = Rc::new(FakeSource::default());
     let source: Rc<dyn GifSource> = fake.clone();
     let requirements = requirement_env(tools);
-    let env = move |name: &str| {
-        (name == "KLIPY_API_KEY")
-            .then(|| env_api_key.map(str::to_string))
-            .flatten()
+    let home = config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_string_lossy()
+        .into_owned();
+    let env = move |name: &str| match name {
+        "KLIPY_API_KEY" => env_api_key.map(str::to_string),
+        "HOME" => Some(home.clone()),
+        _ => None,
     };
 
     let state = app::start(StartOptions {
@@ -65,6 +73,11 @@ fn start(
         requirements: &requirements,
         command,
         source: Some(source),
+        library: None,
+        clipboard: None,
+        runner: None,
+        copy_once_dir: None,
+        clock: None,
     });
     (state, fake)
 }
@@ -150,6 +163,39 @@ fn a_key_from_the_environment_or_the_file_skips_the_modal() {
     assert_eq!(env_state.mode, Mode::Home);
     assert!(env_state.modal.is_none());
     assert_eq!(env_state.config.api_key.as_deref(), Some("env-key"));
+}
+
+#[test]
+fn start_wires_the_injected_clipboard_runner_clock_and_copy_once_dir() {
+    let (dir, path) = with_config("api_key = \"test-key\"\n");
+    let requirements = requirement_env(OK_TOOLS);
+    let home = dir.path().to_string_lossy().into_owned();
+    let env = move |name: &str| (name == "HOME").then(|| home.clone());
+    let library = Library::open(dir.path().join("library")).unwrap();
+    let clipboard = Rc::new(FakeClipboard::new());
+    let runner: Rc<dyn CommandRunner> = Rc::new(SystemRunner);
+    let copy_once = dir.path().join("copy-once");
+
+    let state = app::start(StartOptions {
+        config_path: &path,
+        env: &env,
+        requirements: &requirements,
+        command: Command::Home,
+        source: Some(Rc::new(FakeSource::default()) as Rc<dyn GifSource>),
+        library: Some(library),
+        clipboard: Some(clipboard.clone()),
+        runner: Some(runner.clone()),
+        copy_once_dir: Some(copy_once.clone()),
+        clock: Some(Rc::new(|| 42)),
+    });
+
+    assert!(Rc::ptr_eq(
+        &state.clipboard,
+        &(clipboard as Rc<dyn Clipboard>)
+    ));
+    assert!(Rc::ptr_eq(&state.runner, &runner));
+    assert_eq!(state.copy_once_dir, copy_once);
+    assert_eq!((state.clock)(), 42, "the injected clock is used");
 }
 
 #[test]

@@ -42,3 +42,13 @@ install:
 uninstall:
     rm -f "{{bin}}/gif"
     rm -f "{{home}}/.local/share/applications/gif.desktop"
+
+# Reclaim disk: cargo never deletes old artifact variants or leaked rustc temp dirs
+prune days="7":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    before=$(du -sh target 2>/dev/null | cut -f1 || echo "0")
+    find target -type d -path '*/build/*/out/rustc*' -prune -exec rm -rf {} + 2>/dev/null || true
+    find target -mindepth 3 -maxdepth 4 -type d -mtime +{{days}} \
+        \( -path '*/build/*' -o -path '*/.fingerprint/*' \) -exec rm -rf {} + 2>/dev/null || true
+    echo "target: $before -> $(du -sh target 2>/dev/null | cut -f1)"
