@@ -31,6 +31,8 @@ _default:
   `just --list`, so it must say what the command does.
 - One recipe per task. Recipes must exit non-zero on failure; no `|| true` and no
   interactive prompts (hooks and agents call them).
+- Platform-specific steps use one `#!/usr/bin/env bash` shebang block with `set -euo pipefail`
+  and `if [ "$(uname -s)" = "Darwin" ]` (see `install`); `just` still interpolates `{{variables}}` inside it.
 - Recipes are documented in `docs/spec.md`; add or update the entry there.
 - Keep the actual command in the recipe, not duplicated in git hooks or scripts. Hooks
   call `just <task>`.

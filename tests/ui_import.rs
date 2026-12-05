@@ -1,5 +1,5 @@
-//! Import screen: replaces the grid, collects files from drops and the picker, previews
-//! lazily, and cancels without importing.
+//! Import screen: replaces the grid, collects files from drops, previews lazily, and cancels
+//! without importing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifSource, KlipyError, Page};
 use gif_search::library::Library;
 use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
-use gif_search::ui::{import, media};
+use gif_search::ui::{grid, import, media};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 const SCALE: f32 = 2.0;
@@ -148,7 +148,10 @@ fn opening_import_replaces_the_grid_and_keeps_the_footer() {
         "the import screen replaces the grid"
     );
     assert!(runtime.find("import-drop").is_some(), "the drop zone shows");
-    assert!(runtime.find("import-choose").is_some(), "the picker shows");
+    assert!(
+        runtime.find("import-choose").is_none(),
+        "import is drag-and-drop only: there is no file picker button"
+    );
     assert!(
         runtime.find("import-start").is_some(),
         "the Import button shows"
@@ -160,6 +163,36 @@ fn opening_import_replaces_the_grid_and_keeps_the_footer() {
             .any(|element| element.key.as_deref() == Some("footer-hints")),
         "the footer stays"
     );
+}
+
+#[test]
+fn the_import_footer_shows_only_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = render(start(dir.path()));
+    open_import(&mut runtime);
+    let hints = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("footer-hints"))
+        .and_then(|element| element.text)
+        .expect("footer hints");
+    let keybinds = &runtime.state.config.keybinds;
+
+    assert_eq!(
+        hints.matches('[').count(),
+        1,
+        "the import footer lists one binding: {hints:?}"
+    );
+    let quit = keybinds.get(Action::Quit)[0].render();
+    assert!(hints.contains(&format!("[{quit}]")), "{hints:?}");
+    for action in [Action::Copy, Action::Delete, Action::MoveLeft] {
+        let combo = keybinds.get(action)[0].render();
+        assert!(
+            !hints.contains(&format!("[{combo}]")),
+            "{} is hidden while importing: {hints:?}",
+            action.name()
+        );
+    }
 }
 
 #[test]
@@ -242,7 +275,7 @@ fn previews_resolve_for_gif_webp_and_png() {
         let media = runtime.state.media.as_ref().expect("media");
         let handles: Vec<_> = paths
             .iter()
-            .map(|path| media.local_image(path, SCALE))
+            .map(|path| media.preview_image(path, SCALE))
             .collect();
         for image in &handles {
             image.wait().expect("fixture decodes");
@@ -405,31 +438,6 @@ fn escape_from_an_import_opened_in_search_returns_to_search() {
 }
 
 #[test]
-fn choosing_files_twice_accumulates() {
-    let dir = tempfile::tempdir().unwrap();
-    let files = dir.path().join("files");
-    fs::create_dir_all(&files).unwrap();
-    let first = copy_fixture(&files, "square.gif", "first.gif");
-    let second = copy_fixture(&files, "still.webp", "second.webp");
-    let mut runtime = render(start(dir.path()));
-    open_import(&mut runtime);
-
-    for path in [&first, &second] {
-        let (x, y) = runtime.find("import-choose").expect("choose button");
-        runtime.pointer_down(x, y);
-        runtime.pointer_up(x, y);
-        advance(&mut runtime, 2);
-        assert!(runtime.file_dialog().is_some(), "the picker opens");
-        runtime
-            .resolve_file_dialog(Some(path.clone()))
-            .expect("dialog answered");
-        advance(&mut runtime, 3);
-    }
-
-    assert_eq!(runtime.state.import_files, [first, second]);
-}
-
-#[test]
 fn a_long_file_list_stays_inside_the_frame() {
     let dir = tempfile::tempdir().unwrap();
     let files = dir.path().join("files");
@@ -482,4 +490,42 @@ fn movement_keys_do_not_move_the_hidden_grid_while_importing() {
         "the grid selection is frozen"
     );
     assert!(runtime.state.query.text.is_empty());
+}
+
+#[test]
+fn a_preview_is_decoded_at_the_size_it_is_drawn() {
+    // `large.gif` is 600×600, larger than both the preview and the grid cell at this scale.
+    let source_side = 600;
+    let preview_px = (import::PREVIEW_IMAGE * SCALE).ceil() as u32;
+    let cell_px = (grid::IMAGE_POINT_SIZE * SCALE).ceil() as u32;
+    assert!(source_side > cell_px && cell_px > preview_px);
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    fs::create_dir_all(&files).unwrap();
+    let path = copy_fixture(&files, "large.gif", "big.gif");
+    let mut runtime = render(start(dir.path()));
+    open_import(&mut runtime);
+    drop_paths(&mut runtime, vec![path.clone()]);
+
+    let media = runtime.state.media.as_ref().expect("media");
+    let decodes = media.decodes();
+    let preview = media.preview_image(&path, SCALE);
+    assert_eq!(
+        media.decodes(),
+        decodes,
+        "the test shares the view's decode"
+    );
+    let [w, h] = preview.wait().unwrap();
+    assert_eq!(
+        w.max(h),
+        preview_px,
+        "the preview decodes at its drawn size"
+    );
+
+    let [w, h] = media.local_image(&path, SCALE).wait().unwrap();
+    assert_eq!(
+        w.max(h),
+        cell_px,
+        "a grid decode of the same file keeps cell size"
+    );
 }

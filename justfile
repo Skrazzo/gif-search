@@ -30,18 +30,30 @@ setup:
     chmod +x .githooks/pre-commit
     git config core.hooksPath .githooks
 
-# Release build, install the `gif` command and the desktop entry
+# Release build, install the `gif` command and the desktop entry (an app bundle on macOS)
 install:
+    #!/usr/bin/env bash
+    set -euo pipefail
     cargo build --release
     install -d "{{bin}}"
     install -m 755 target/release/gif-search "{{bin}}/gif"
-    install -d "{{home}}/.local/share/applications"
-    printf '[Desktop Entry]\nType=Application\nName=gif-search\nComment=Search GIFs and copy them\nExec=%s\nTerminal=false\nCategories=Graphics;Utility;\n' "{{bin}}/gif" > "{{home}}/.local/share/applications/gif.desktop"
+    if [ "$(uname -s)" = "Darwin" ]; then
+        app="{{home}}/Applications/gif-search.app"
+        install -d "$app/Contents/MacOS"
+        install -m 755 target/release/gif-search "$app/Contents/MacOS/gif"
+        target/release/gif-bundle "$app"
+    else
+        install -d "{{home}}/.local/share/applications"
+        printf '[Desktop Entry]\nType=Application\nName=gif-search\nComment=Search GIFs and copy them\nExec=%s\nTerminal=false\nCategories=Graphics;Utility;\n' "{{bin}}/gif" > "{{home}}/.local/share/applications/gif.desktop"
+    fi
 
-# Remove the `gif` command and the desktop entry
+# Remove the `gif` command, the desktop entry and the macOS app bundle
 uninstall:
+    #!/usr/bin/env bash
+    set -euo pipefail
     rm -f "{{bin}}/gif"
     rm -f "{{home}}/.local/share/applications/gif.desktop"
+    rm -rf "{{home}}/Applications/gif-search.app"
 
 # Reclaim disk: cargo never deletes old artifact variants or leaked rustc temp dirs
 prune days="7":

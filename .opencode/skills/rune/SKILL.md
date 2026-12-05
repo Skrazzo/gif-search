@@ -54,7 +54,10 @@ Keep `winit`/`sctk-adwaita` and `accesskit_atspi_common`/`accesskit_unix` patche
 
 - **Linux build packages:** `libxkbcommon`, `libwayland-client` (Arch: `pacman -S libxkbcommon wayland`).
   Wayland-only apps can set `default-features = false` on `rune` to drop X11 linkage.
-- **macOS:** call `rune::prewarm_gpu()` first in `main` to prewarm shaders.
+- **macOS:** call `rune::prewarm_gpu()` first in `main` to prewarm shaders. This repo calls it
+  under `cfg(target_os = "macos")` before argument parsing; the function itself is
+  cross-platform, so a Linux build omits it. `just install` also writes
+  `~/Applications/gif-search.app` there (see README).
 - **Visual check without a display:** debug builds embed `--snap`, `--tree`, `--script`,
   `--list-scenes`, `--trace`. Release builds need `features = ["tooling"]`.
 - **Windows:** MSVC toolchain only needs the VS C++ build tools.
@@ -170,6 +173,28 @@ Taffy 0.15 Flexbox + CSS Grid. Every element defaults to `display: flex`,
 - `Tx::instant()` snaps a state change with no animation; use it for startup state.
 - Respect Reduce Motion: it is handled by the framework (spatial travel becomes a fade),
   so prefer spring/transition APIs over hand-rolled timers.
+
+### Looping rotation (verified, phase 4)
+
+`El::rotate_motion(anim)` takes an `Anim`, which has only curve/delay/blend/velocity/token: it
+is a one-shot transition between `.rotate` values and **cannot loop**. A forever-turning element
+uses `.looping(rune::LoopSpec::rotation(period))` instead: the renderer adds `phase * TAU` each
+period on the shared clock, so `ElementInfo.loop_phase` is `Some(..)` and advances every frame
+(asserted in `tests/ui_images.rs`). It is renderer-owned, so it stops when the element is not
+drawn. There is no arc primitive: draw a semi-circle with
+`canvas_with(|[w, h], _| Shape::new().stroke(points, width, color))`, sampling the angle into a
+polyline. Grid spinners are keyed `spinner-<cell key>` so the `cell-` test filters ignore them.
+
+### Off-screen animations (verified, phase 4)
+
+Rune advances loops and motion only while the renderer draws the element, so an off-screen
+element does not keep the frame clock busy even if it is still in the tree. Measured headlessly:
+a visible pending cell's spinner sets `Runtime::animating`; after scrolling the animated selected
+cell out of a 200-file library and settling, `animating` is false and `stats.commits` stays flat
+across 30 idle frames (`tests/ui_media.rs`, `scrolled_away_animations_stop_and_idle_frames_do_not_commit`).
+No app-side pause timer is needed. The media window (`requested()`) is still the guard against
+*requesting* off-screen decodes; a deliberately off-screen spinner does not animate, but it is
+wasted tree work, so keep building spinners only for on-screen cells.
 
 ## Verifying UI work (do this before claiming done)
 
@@ -299,17 +324,24 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   `Runtime` has no setup hook, so headless tests call `app::setup(&mut state, Arc::new(|| {}))`
   before `Runtime::new`. The app wraps the cache in `ui::media::Media`; see the media-window
   notes below.
-- A local handle is `ImageCache::file(path, size_pt, scale)`. **`ImageCache::url` is web-only**:
-  on native it errors with "only web fetches URLs; on native fetch the bytes and call
-  `ImageCache::load`". Download the `sm` thumbnail through `GifSource::download` when the page
-  lands, keep the bytes on the result (`thumb_bytes: Option<Arc<[u8]>>`), then paint
-  `cache.load(bytes.clone())`. Klipy's thumbnails can be ~1 MB animated GIFs, so headless snaps
-  may still show the placeholder before the decode worker finishes. `file` ignores `size_pt` for decoding but includes it
-  in the content key, so the view and a test must pass the **same** size and scale to share one
-  decode. This repo exposes `media.local_image(path, scale)` using `grid::IMAGE_POINT_SIZE`.
+- A local animated handle is `ImageCache::file_scaled_with_limits(path, size_pt, scale, limits)`
+  (see "Animations at cell size" below). **`ImageCache::url` is web-only**: on native it errors
+  with "only web fetches URLs; on native fetch the bytes and call `ImageCache::load`". Download
+  the `sm` thumbnail through `GifSource::download`, then paint
+  `cache.load_scaled_with_limits(bytes, size_pt, scale, limits)`. Klipy's thumbnails can be ~1 MB
+  animated GIFs, so headless snaps may still show the placeholder before the decode worker
+  finishes. Size and scale are part of the content key, so the view and a test must pass the
+  **same** size and scale to share one decode. This repo exposes one entry point per use:
+  `media.local_image(path, scale)` at `grid::IMAGE_POINT_SIZE` for grid cells and
+  `media.preview_image(path, scale)` at `import::PREVIEW_IMAGE` for import previews, so a
+  preview never decodes at cell size (`a_preview_is_decoded_at_the_size_it_is_drawn`).
 - Paint with `el().size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill)`. Size the element to
   the source aspect ratio yourself (`fit`), then `rt.presented(key)` asserts the real ratio;
-  `SurfaceFit::Fit` letterboxes inside an element rect and hides the painted ratio.
+  `SurfaceFit::Fit` letterboxes inside an element rect and hides the painted ratio. Grid cells do
+  the opposite on purpose: always the fixed `grid::image_box()` with `SurfaceFit::Fit`, so a
+  pending and a decoded image occupy the same rect and never jump from crop to contain. Import
+  previews still size to the source ratio with `Fill`. `ElementInfo` has no fit-mode field, so
+  `tests/ui_images.rs` guards the grid's `Fit` by scanning `src/ui/grid.rs`.
 - Readiness: `Image::size()` is `None` while pending and on error; `is_ready()` is true for both
   a successful decode and a failed one, so check `error().is_none()` as well. `wait()` blocks in
   a test and returns the decoded `[w, h]`; it is only for tests/fixtures.
@@ -320,9 +352,11 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - Animated GIF/WebP/APNG decode on the cache worker; `Image::is_animated()` is the observable
   framework fact. Frames advance only while the element is drawn in a shown window (off-screen
   cells pause) — that is Rune behaviour; do not build a timer or a manual pause in app code.
-- Keep the `pixels_fit(image.pixels(), ..)` element in the tree **while pending** (size it to the
-  max box until `size()` is known). The Pixels keep the decode alive; if a pending image paints
-  nothing and is dropped, its cache entry dies and the decode restarts forever.
+- Keep a `pixels_fit(image.pixels(), ..)` element in the tree while an image is pending **only**
+  if no handle is retained: its Pixels keep the decode alive, and a pending image that paints
+  nothing and is dropped restarts forever. With the retained decode LRU in `media.rs` the cell
+  instead paints a spinner until `Image::is_ready()`, and `poll` calls
+  `Media::take_decodes_landed()` so the view re-runs and swaps the spinner for the image.
 - `rt.presented(key)` samples the animated spring, so after a pending→ready size change it reads
   an in-between rect for several frames. Either call `rt.update(|_, tx| tx.instant())` before
   the commit (works in tests) or advance until settled. The manual `--snap` needs
@@ -331,8 +365,9 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 ### Media window (verified, phase 3)
 
 - Only attach an image handle to cells inside the visible window. Handles are cheap per frame
-  but **every** `ImageCache::file` starts a decode of every frame of an animated GIF at full
-  resolution; 200 attached cells stall the cache workers even though the extras are off screen.
+  but every animated handle starts a decode of the GIF's frames (`ImageCache::file` and
+  `ImageCache::load` decode every frame at full resolution); 200 attached cells stall the cache
+  workers even though the extras are off screen.
   Build all cells but pass `None` (title fallback) outside the window.
 - Track the scroll offset through `.on_layout` on the **content** (`grid-cells`) and the
   viewport (`grid`): the content's window `rect[1]` moves by the scroll, so
@@ -343,13 +378,27 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   keeping the row above alive: scrolling one row drops the first row from the window.
 - Fetch remote thumbnails from `poll`, never from `view`: the view records at most one URL in
   the media object, `poll` downloads it and stores the bytes, and the next commit paints
-  `cache.load(bytes)`. A failed URL is remembered so it is not retried and keeps the title.
+  `cache.load_scaled_with_limits(bytes, ..)`. A failed URL is remembered so it is not retried and keeps the title.
 - **Still frames are free of frame decoding.** `ImageCache::load_scaled(bytes, size_pt, scale)`
   decodes only the first frame when given a size (the animation path is skipped), so a
   still cell costs one frame, not every frame. `ImageCache::file` ignores the size and decodes
   every frame, which is the cost to avoid for off-selection cells. Verified on a 3.5 MB,
   40-frame GIF: 200 cells at `file` used ~14 s CPU in a 600-frame headless run; the selected
   animated cell plus still cells used ~3.6 s (the empty-library floor was ~0.9 s).
+- **Animations at cell size (verified at this rev, phase 4).** `ImageCache::load` and
+  `ImageCache::file` decode every frame at source size, each with a mip chain
+  (`w * h * 16 / 3` bytes a frame): 34 MiB of library GIFs decoded to 1.5 GiB. The animated paths
+  use `load_scaled_with_limits` / `file_scaled_with_limits` with
+  `ImageLimits::new().with_stream_animations_over(bytes)` (`rune::ImageLimits`). The scaled loads
+  fit `size_pt` square at `scale` (cap `ceil(size_pt * scale)` px, never upscaled, so the 80×80
+  fixtures keep their size). Without the streaming limit a scaled load shows frame 0 only
+  (`is_animated()` false); with it the load animates. An animation whose decoded frames at the
+  output size fit `bytes` stays fully decoded; a larger one keeps frame 0, the encoded bytes and
+  at most two decoded frames, decoding the rest on Rune's shared `rune-anim` thread as it plays
+  (trading CPU for memory). A 24-frame 600×600 GIF at scale 2 decodes to 500×500 and reports
+  ~1.36 MB in `decoded_bytes()`, against ~46 MB at full size
+  (`a_large_animation_animates_at_cell_size_without_holding_every_frame`). The threshold and its
+  measured trade live on `media::STREAM_ANIMATIONS_OVER`.
 - `load_scaled` takes bytes, so the file must be read first. Read it on a background thread,
   store it in a bounded map, and call the app's waker when the read finishes. `poll` checks
   a `landed` flag and returns changed, so the view re-runs and paints the still. Reading in
@@ -361,14 +410,39 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   replaced under the same name gets a new stamp, so the old bytes and still are not reused.
   A missing file (no metadata) is never read. A read that fails is remembered against its
   stamp: it is retried only once the file changes.
-- `ImageCache::file` shares handles by path too: while an old handle is alive, a new request
-  for the same path returns the old picture. Once every handle is dropped, a new request
-  decodes the new file (checked: an 80×80 file replaced by a 60×100 one).
+- `ImageCache::file` and `file_scaled_with_limits` share handles by path too: while an old
+  handle is alive, a new request for the same path returns the old picture. Once every handle is
+  dropped, a new request decodes the new file (checked: an 80×80 file replaced by a 60×100 one).
 - Bounded maps use `Fifo` in `media.rs` (oldest inserted is evicted). Clearing the whole map
   at a limit drops every visible handle and makes the cells blink.
+- Animated local decodes and remote thumbnails live in a separate LRU of `Image` handles keyed
+  by path/URL and decoded pixel size (`ceil(size_pt * scale)`, as Rune keys it, so a grid cell
+  and a preview of one file never collide), bounded to `DECODE_BUDGET_BYTES` (128 MiB) by `Image::decoded_bytes()`.
+  Eviction drops the least recently used handle the last view did not request.
+  `Media::decodes()` counts fresh decodes only, so
+  scrolling away and back must leave it unchanged. A changed file `Stamp` removes the stale handle
+  before asking Rune again; otherwise Rune would hand back the old picture while our handle is
+  alive. Drop the cloned handle *before* the `file_scaled_with_limits` call: a clone still alive when
+  the decode is requested is enough to get the old picture (the replaced-animated-file test caught
+  exactly this).
+- **Never evict a handle a visible cell still wants.** Dropping it makes the next view decode
+  it again, the landed decode re-runs the view, and that evicts another visible cell: an endless
+  decode loop (measured: 384% CPU on a search page needing ~200 MB against the 128 MiB budget).
+  So the budget is not checked inside `get`/`insert`: early in a commit, visible cells not yet
+  requested look stale. Each handle records the commit that last requested it, and
+  `take_decodes_landed` (run by `poll`, between commits) sweeps only handles the last commit did
+  not request. It skips when no handle was requested since the last sweep, because `poll` runs
+  every frame but the view only when dirty. Pending decodes report 0 bytes; once they land the
+  view re-runs and the next sweep checks the budget again.
+- `take_decodes_landed` detects a landing by `Image::id()`: a retained handle (animated or still)
+  ready now that was not ready on the last call. Never compare a count of ready handles: a sweep
+  that evicts one ready handle while another lands leaves the count unchanged, and that cell
+  keeps its spinner until some other event repaints
+  (`a_decode_landing_in_the_sweep_that_evicts_another_still_repaints`).
 - `tests/single_media_path.rs` scans `src/**/*.rs` and fails on `ImageCache::`, `.file(`,
-  `cache.load(` and `on_scroll_offset` outside `src/ui/media.rs`; put all decode/fetch code
-  there and leave a planted call in `src/app.rs` once to confirm the scan is live.
+  `.file_scaled`, `cache.load(`, `.load_scaled` and `on_scroll_offset` outside
+  `src/ui/media.rs`; put all decode/fetch code there and leave a planted call in `src/app.rs`
+  once to confirm the scan is live.
 
 ## Delete arming and paint colours (verified, phase 3)
 
@@ -382,7 +456,7 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - The cell border is `border(2.0, if armed { danger } else { accent })`; `border_color` is
   `None` when the width is zero, so an unselected, unarmed cell has no colour to assert.
 
-## File drops and the file picker (verified, phase 3)
+## File drops (verified, phase 3; import is drop-only in phase 4)
 
 - Drop target: `.on_drop_files(|s: &mut S, files: &[PathBuf], tx: &mut Tx| …)` plus
   `.accepts_files(|path| …)` or `.accepts_extensions(&["gif", "webp"])`. `accepts_*` filters
@@ -401,12 +475,7 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   copy regardless. Verified with `WAYLAND_DEBUG=1` (`set_actions(3,1)` then `drop`/`finish`)
   and a real Dolphin drag. `Tx::finish_drop`/`DropFeedback::ask` exist for Ask drops but Ask
   needs the source to offer the Ask action (Dolphin offers Copy|Move only).
-- Picker: `.on_press_tx(|_, tx| tx.open_file(FileDialogOptions::new().filter("Images",
-  &["gif"]), |s, result, _| match result { Ok(Some(path)) => …, Ok(None) => …, Err(e) => … }))`.
-  `open_file` is single-file; `open_files` is the multi-file variant. Headless tests answer it
-  with `rt.file_dialog()` (Some while open), then `rt.resolve_file_dialog(Some(path))`;
-  `--script` uses `{"type": "file-dialog", "path": …}`. `FileDialogResult` and
-  `FileDialogOptions` are re-exported at the crate root.
+- Import is drag-and-drop only.
 - There is no `checkbox` element: use `el().role("checkbox").label(..).checked(bool)
   .focusable(true).on_press(|s| s.flag = !s.flag)` and draw the box yourself. `ElementInfo`
   has no `checked` field, so assert the app flag, not the tree.
@@ -480,8 +549,18 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - Per-frame upkeep (status timeout, clamp selection after a filter): `AppSpec.poll` /
   `Runtime.poll = Some(fn(&mut S, f64, &mut Tx) -> bool)`; return `true` only when state
   changed. The `f64` is the frame clock in seconds.
-- Footer hints come from `keybinds.get(action).first().map(Combo::render)`; statuses replace
-  the same `footer-hints` text element, then revert when `now >= status_until`.
+- Footer hints are `footer::hints(keybinds, footer::Screen)`; each key is bracketed
+  (`[Ctrl+D]`) followed by a lowercase description. A status replaces the same single
+  `footer-hints` text element, then reverts when `now >= status_until`. Paint the brackets in
+  accent by giving that one muted text element
+  `.spans(vec![Span::new(start, end).color(accent)])`; `Span` offsets are UTF-8 **bytes**, so
+  scan `char_indices` for `[`/`]` (macOS key symbols are multi-byte). `ElementInfo` has no span
+  colours, so a Runtime test can assert only the base `text_color`; check the accent in a
+  `--snap` (both colours show in the footer band).
+- Rune clamps the scroll offset itself when the same grid key is rebuilt with shorter content.
+  Measured in phase 4: after a filter shrinks the grid, `scroll_y` lands on the last valid row a
+  frame or two after the new layout. Do not add an app-side clamp (it measured redundant); tests
+  must advance a few frames before asserting the offset.
 - Tests set `runtime.on_key = Some(app::on_key); runtime.poll = Some(app::poll);` before
   `frame`, and click a cell to focus it before sending movement keys.
 

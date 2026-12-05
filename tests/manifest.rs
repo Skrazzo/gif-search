@@ -341,6 +341,28 @@ fn deleting_an_entry_whose_file_vanished_still_removes_it() {
 }
 
 #[test]
+fn a_failed_delete_leaves_the_library_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = library
+        .add_bytes("kept", "Kept", Kind::Gif, 10, 20, Source::Remote, 1, b"gif")
+        .unwrap();
+
+    // A write-protected library directory makes removing the media file fail.
+    let mut perms = fs::metadata(dir.path()).unwrap().permissions();
+    perms.set_mode(0o555);
+    fs::set_permissions(dir.path(), perms.clone()).unwrap();
+    let result = library.delete("kept", Kind::Gif);
+    perms.set_mode(0o755);
+    fs::set_permissions(dir.path(), perms).unwrap();
+
+    assert!(result.is_err(), "the removal failure is reported");
+    assert_eq!(library.entries(), [entry], "memory keeps the entry");
+}
+
+#[test]
 fn bumping_a_variant_is_persisted_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();

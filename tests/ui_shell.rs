@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::keybinds::{Action, Combo, ComboKey, Keybinds};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
-use gif_search::ui::grid;
+use gif_search::ui::{footer, grid};
 use rune::{Cursor, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
 #[derive(Default)]
@@ -259,7 +259,7 @@ fn the_footer_renders_the_configured_bindings() {
     let mut state = state_with(vec![]);
     let mut keybinds = Keybinds::default();
     keybinds.set(Action::Copy, vec![Combo::parse("ctrl+c").unwrap()]);
-    let configured = format!("{} Copy", keybinds.get(Action::Copy)[0].render());
+    let configured = format!("[{}]", keybinds.get(Action::Copy)[0].render());
     state.config.keybinds = keybinds;
     let runtime = runtime(state);
 
@@ -268,12 +268,90 @@ fn the_footer_renders_the_configured_bindings() {
     let copy_hints: Vec<&str> = parts
         .iter()
         .copied()
-        .filter(|part| part.ends_with(" Copy"))
+        .filter(|part| part.starts_with(&configured))
         .collect();
     assert_eq!(
-        copy_hints,
-        [configured.as_str()],
+        copy_hints.len(),
+        1,
         "only the configured copy hint is shown: {hints:?}"
+    );
+    let default = Keybinds::default().get(Action::Copy)[0].render();
+    assert!(
+        !hints.contains(&format!("[{default}]")),
+        "the default copy binding is gone: {hints:?}"
+    );
+}
+
+#[test]
+fn the_footer_follows_a_rebind_of_every_action() {
+    let mut keybinds = Keybinds::default();
+    let mut expected = Vec::new();
+    for (index, action) in Action::ALL.into_iter().enumerate() {
+        let combo = Combo::parse(&format!("alt+{}", (b'a' + index as u8) as char)).unwrap();
+        expected.push(combo.render());
+        keybinds.set(action, vec![combo]);
+    }
+
+    let mut state = state_with(vec![item("a", "Cat")]);
+    state.config.keybinds = keybinds.clone();
+    let home = runtime(state);
+    let hints = footer_text(&home);
+    for combo in &expected {
+        assert!(
+            hints.contains(&format!("[{combo}]")),
+            "{combo} follows the config: {hints:?}"
+        );
+    }
+
+    let mut state = state_with(vec![]);
+    state.config.keybinds = keybinds;
+    state.open_import();
+    let import = runtime(state);
+    let hints = footer_text(&import);
+    assert_eq!(
+        hints.matches('[').count(),
+        1,
+        "the import footer lists only quit: {hints:?}"
+    );
+    let quit = import.state.config.keybinds.get(Action::Quit)[0].render();
+    assert!(hints.contains(&format!("[{quit}]")), "{hints:?}");
+}
+
+#[test]
+fn the_home_footer_brackets_every_binding() {
+    let runtime = runtime(state_with(vec![item("a", "Cat")]));
+    let hints = footer_text(&runtime);
+    let keybinds = &runtime.state.config.keybinds;
+
+    for action in [
+        Action::MoveLeft,
+        Action::MoveRight,
+        Action::MoveUp,
+        Action::MoveDown,
+        Action::Copy,
+        Action::CopyOnce,
+        Action::CopyImage,
+        Action::CopyImageOnce,
+        Action::Delete,
+        Action::Import,
+        Action::FocusSearch,
+        Action::Quit,
+    ] {
+        let combo = keybinds.get(action)[0].render();
+        assert!(
+            hints.contains(&format!("[{combo}]")),
+            "{} is bracketed in the footer: {hints:?}",
+            action.name()
+        );
+    }
+    assert_eq!(
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("footer-hints"))
+            .and_then(|element| element.text_color),
+        Some(runtime.state.config.colors.muted),
+        "descriptions are muted"
     );
 }
 
@@ -320,12 +398,16 @@ fn a_status_message_replaces_the_hints_then_returns() {
     }
 
     let hints = footer_text(&runtime);
-    assert!(hints.contains("Copy"), "hints returned: {hints:?}");
+    assert_eq!(
+        hints,
+        footer::hints(&runtime.state.config.keybinds, footer::Screen::Home),
+        "hints returned"
+    );
     assert!(!hints.contains("GIF copied"));
 }
 
 #[test]
-fn escape_in_the_search_field_returns_home_and_clears_the_query() {
+fn escape_in_the_search_field_keeps_the_filter_and_returns_focus_to_the_grid() {
     let mut runtime = runtime(state_with(vec![item("a", "Cat"), item("b", "Dog")]));
     click(&mut runtime, "search");
     key(&mut runtime, Key::Text("cat".into()), Mods::default());
@@ -334,12 +416,20 @@ fn escape_in_the_search_field_returns_home_and_clears_the_query() {
     key(&mut runtime, Key::Escape, Mods::default());
 
     assert_eq!(runtime.state.mode, Mode::Home);
-    assert!(runtime.state.query.text.is_empty());
-    assert!(runtime.find("cell-b").is_some(), "the full list is back");
+    assert_eq!(
+        runtime.state.query.text, "cat",
+        "Escape keeps the filter text"
+    );
+    assert!(runtime.find("cell-a").is_some());
+    assert!(runtime.find("cell-b").is_none(), "the filter stays applied");
     assert_eq!(
         runtime.presented_focus_key().as_deref(),
         Some("cell-a"),
         "Escape returns focus to the grid"
+    );
+    assert!(
+        !runtime.state.quit_requested,
+        "Escape in the field does not quit"
     );
 }
 
@@ -381,5 +471,5 @@ fn the_home_screen_shows_empty_hints_when_the_library_is_empty() {
 
     assert!(runtime.find("grid").is_some());
     assert!(runtime.find("search").is_some());
-    assert!(footer_text(&runtime).contains("Copy"));
+    assert!(footer_text(&runtime).contains('['));
 }

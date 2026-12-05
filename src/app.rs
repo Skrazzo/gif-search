@@ -39,6 +39,7 @@ pub const DELETE_REFUSED_SECONDS: f64 = 1.5;
 /// The second half of the armed footer hint; the binding renders in front of it.
 pub const STATUS_DELETE_ARMED: &str = "again to delete · any other key cancels";
 pub const STATUS_DELETE_CACHED_ONLY: &str = "Can only delete cached items";
+pub const STATUS_DELETE_FAILED: &str = "Could not delete";
 pub const STATUS_IMPORTED: &str = "Imported";
 pub const STATUS_SKIPPED: &str = "skipped";
 
@@ -815,8 +816,13 @@ fn handle_delete(state: &mut AppState, now: f64) -> bool {
         && armed.kind == kind
         && now < armed.until
     {
-        if let Some(library) = state.library.as_mut() {
-            let _ = library.delete(&id, kind);
+        if let Some(library) = state.library.as_mut()
+            && let Err(error) = library.delete(&id, kind)
+        {
+            state.delete_armed = None;
+            state.status = Some(format!("{STATUS_DELETE_FAILED}: {error}"));
+            state.status_until = now + 5.0;
+            return true;
         }
         state.delete_armed = None;
         refresh_home(state);
@@ -900,6 +906,30 @@ fn finish_import(state: &mut AppState, now: f64, total: u32) {
     state.status_until = now + 5.0;
 }
 
+/// Restores the home library and clears all search state. Used when the app leaves search mode,
+/// whether the query was emptied or Escape went back from the results.
+fn return_home(state: &mut AppState) {
+    state.mode = Mode::Home;
+    state.query = TextEdit::new("");
+    state.items.clear();
+    state.has_next = false;
+    state.selected = 0;
+    state.scroll_y = 0.0;
+    state.status = None;
+    state.request = None;
+    state.search_query.clear();
+    state.page = 0;
+    refresh_home(state);
+}
+
+/// Hands keyboard focus to the grid: the selected cell, or the viewport when the list is empty.
+fn focus_grid(state: &AppState, tx: &mut Tx) {
+    match state.visible_items().get(state.selected) {
+        Some(item) => tx.focus(grid::cell_key(item), false),
+        None => tx.focus("grid", false),
+    }
+}
+
 /// Movement keys, checked against the configured bindings. Root `on_key` is skipped while a
 /// text field has focus, so typing never moves the selection.
 pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
@@ -933,6 +963,12 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
     }
 
     if matches!(event.key, rune::Key::Escape) {
+        // From Klipy results, Escape goes back to the home library; from home it quits.
+        if state.mode == Mode::Search {
+            return_home(state);
+            focus_grid(state, tx);
+            return true;
+        }
         state.quit_requested = true;
         tx.quit();
         return true;
@@ -1010,16 +1046,7 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
 
     if state.mode == Mode::Search && state.query.text.is_empty() {
-        state.mode = Mode::Home;
-        state.items.clear();
-        state.has_next = false;
-        state.selected = 0;
-        state.scroll_y = 0.0;
-        state.status = None;
-        state.request = None;
-        state.search_query.clear();
-        state.page = 0;
-        refresh_home(state);
+        return_home(state);
         changed = true;
     }
 
@@ -1079,6 +1106,13 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         .media
         .as_ref()
         .is_some_and(|media| media.take_landed())
+    {
+        changed = true;
+    }
+    if state
+        .media
+        .as_ref()
+        .is_some_and(|media| media.take_decodes_landed())
     {
         changed = true;
     }
@@ -1186,6 +1220,7 @@ fn import_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> 
             colors,
             &state.config.keybinds,
             state.status.as_deref(),
+            footer::Screen::Import,
         ))
 }
 
@@ -1207,20 +1242,10 @@ fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El
                 if !matches!(event.key, rune::Key::Escape) {
                     return false;
                 }
-                state.query = TextEdit::new("");
-                state.mode = Mode::Home;
-                state.has_next = false;
-                state.selected = 0;
-                state.scroll_y = 0.0;
-                state.status = None;
-                state.request = None;
-                state.search_query.clear();
-                state.page = 0;
-                refresh_home(state);
-                match state.items.first() {
-                    Some(item) => tx.focus(grid::cell_key(item), false),
-                    None => tx.focus("grid", false),
-                }
+                // Escape hands focus back to the grid and keeps whatever was typed: the library
+                // filter stays applied, and a Klipy query stays in the box while its results show.
+                state.query.focused = false;
+                focus_grid(state, tx);
                 true
             },
         )
@@ -1233,6 +1258,11 @@ fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El
         "No results."
     } else {
         "Your library is empty"
+    };
+    let footer_screen = if state.mode == Mode::Search {
+        footer::Screen::Search
+    } else {
+        footer::Screen::Home
     };
 
     col()
@@ -1247,5 +1277,6 @@ fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El
             colors,
             &state.config.keybinds,
             state.status.as_deref(),
+            footer_screen,
         ))
 }

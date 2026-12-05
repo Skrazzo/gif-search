@@ -1,5 +1,6 @@
 //! Library media in the grid: fit, aspect ratio, fallbacks and animation facts.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -142,46 +143,151 @@ fn the_painted_image_fits_the_cell_image_box() {
 }
 
 #[test]
-fn every_source_keeps_its_aspect_ratio() {
-    let mut runtime = runtime(state_with(vec![
-        local_item("portrait", fixture("portrait.gif")),
-        local_item("square", fixture("square.gif")),
-        local_item("wide", fixture("wide.gif")),
-    ]));
-    decode_visible(&mut runtime);
+fn decoded_thumbnails_fill_the_image_box() {
+    let (max_w, max_h) = grid::image_box();
+    for name in ["portrait", "square", "wide"] {
+        let path = fixture(&format!("{name}.gif"));
+        let item = local_item(name, path.clone());
+        let mut runtime = runtime(state_with(vec![item.clone()]));
+        let image_key = format!("{}-image", grid::cell_key(&item));
+        let spinner = grid::spinner_key(&item);
 
-    let media = runtime.state.media.as_ref().unwrap();
-    for (id, name) in [
-        ("portrait", "portrait.gif"),
-        ("square", "square.gif"),
-        ("wide", "wide.gif"),
-    ] {
-        let path = fixture(name);
-        let image = media.local_image(&path, SCALE);
-        let [source_w, source_h] = image.wait().unwrap();
-        let item = local_item(id, path);
-        let painted = rect(&runtime, &format!("{}-image", grid::cell_key(&item)));
-        let source_ratio = source_w as f32 / source_h as f32;
-        let painted_ratio = painted[2] / painted[3];
         assert!(
-            (source_ratio - painted_ratio).abs() < 0.02,
-            "{id}: source {source_ratio} painted {painted_ratio} rect {painted:?}"
+            runtime.find(&spinner).is_some(),
+            "{name}: the pending cell shows its spinner"
         );
+        assert!(
+            runtime.find(&image_key).is_none(),
+            "{name}: no image element before the decode lands"
+        );
+
+        let image = runtime
+            .state
+            .media
+            .as_ref()
+            .expect("media")
+            .local_image(&path, SCALE);
+        image.wait().unwrap();
+        for _ in 0..3 {
+            runtime.frame(1.0 / 60.0);
+        }
+
+        let after = rect(&runtime, &image_key);
+        assert_eq!(
+            (after[2], after[3]),
+            (max_w, max_h),
+            "{name}: the decoded image fills the image box"
+        );
+        assert!(runtime.find(&spinner).is_none(), "{name}: spinner replaced");
+        drop(image);
     }
+}
+
+/// The fit mode has no `ElementInfo` field, so guard the source that decides it: the cell
+/// letterboxes inside the fixed box instead of cropping to fill it.
+#[test]
+fn grid_thumbnails_are_fitted_not_cropped() {
+    let source = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("ui")
+            .join("grid.rs"),
+    )
+    .unwrap();
+    assert!(
+        source.contains("SurfaceFit::Fit"),
+        "the cell paints its image with Fit"
+    );
+    assert!(
+        !source.contains("SurfaceFit::Fill"),
+        "the cell never crops its image with Fill"
+    );
+}
+
+#[test]
+fn a_pending_cell_shows_a_spinner_until_its_image_lands() {
+    let path = fixture("square.gif");
+    let item = local_item("cat", path.clone());
+    let mut runtime = runtime(state_with(vec![item.clone()]));
+    let spinner = grid::spinner_key(&item);
+    let image_key = format!("{}-image", grid::cell_key(&item));
+
+    assert!(
+        runtime.find(&spinner).is_some(),
+        "the pending cell shows its spinner"
+    );
+    assert!(
+        runtime.animating,
+        "the spinner keeps the frame clock running while visible"
+    );
+    assert!(
+        runtime.find(&image_key).is_none(),
+        "no image element before the decode lands"
+    );
+
+    let image = runtime
+        .state
+        .media
+        .as_ref()
+        .expect("media")
+        .local_image(&path, SCALE);
+    image.wait().unwrap();
+    for _ in 0..3 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert!(runtime.find(&spinner).is_none(), "the spinner is replaced");
+    assert!(
+        runtime.find(&image_key).is_some(),
+        "the image element is present once decoded"
+    );
+    drop(image);
+}
+
+#[test]
+fn the_spinner_turns_while_its_cell_is_visible() {
+    let item = local_item("cat", fixture("square.gif"));
+    let mut runtime = runtime(state_with(vec![item.clone()]));
+    let spinner = grid::spinner_key(&item);
+    let phase = |runtime: &Runtime<AppState>| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(spinner.as_str()))
+            .and_then(|element| element.loop_phase)
+    };
+
+    let first = phase(&runtime).expect("the spinner owns a loop phase");
+    for _ in 0..10 {
+        runtime.frame(1.0 / 60.0);
+    }
+    let second = phase(&runtime).expect("the spinner keeps its loop phase");
+
+    assert_ne!(first, second, "the spinner turns with the frame clock");
 }
 
 #[test]
 fn a_missing_file_renders_the_text_fallback_instead_of_panicking() {
     let missing = PathBuf::from("/tmp/opencode/gif-search-no-such-file.gif");
     let item = local_item("gone", missing);
-    let mut runtime = runtime(state_with(vec![item.clone()]));
-    decode_visible(&mut runtime);
+    // The first item is the selected cell, which always gets an animated handle; the missing
+    // file is a still cell, the kind that shows a spinner while its bytes are on their way.
+    let selected = local_item("square", fixture("square.gif"));
+    let mut runtime = runtime(state_with(vec![selected, item.clone()]));
+    assert_eq!(runtime.state.selected, 0);
+    for _ in 0..3 {
+        runtime.frame(1.0 / 60.0);
+    }
 
     assert!(
         runtime
             .find(&format!("{}-image", grid::cell_key(&item)))
             .is_none(),
         "no image element for a missing file"
+    );
+    assert!(
+        runtime.find(&grid::spinner_key(&item)).is_none(),
+        "a missing file is not on its way, so it shows no spinner"
     );
     let title = runtime
         .elements()

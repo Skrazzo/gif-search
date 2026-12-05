@@ -26,13 +26,15 @@ Each action takes one combo string or an array of combo strings.
 | `copy_image` | `"shift+enter"` | Copy the selected GIF as an image. |
 | `copy_image_once` | `"ctrl+shift+enter"` | Copy the selected GIF as an image once. |
 | `delete` | `"ctrl+d"` | Delete the selected GIF from the library. |
-| `import` | `"ctrl+i"` | Import a GIF into the library. |
+| `import` | `"ctrl+i"` | Import GIFs or pictures into the library. |
 | `focus_search` | `"/"` | Focus the search field from the grid. |
 | `quit` | `"esc"` | Quit when the grid has focus. |
 
 Defaults stay `ctrl`-based on every platform. Footer hints are rendered from whatever is
 configured here, translated to the platform's symbols (`⌃⇧↵` on macOS,
-`Ctrl+Shift+Enter` on Linux).
+`Ctrl+Shift+Enter` on Linux). The footer shows only the bindings that apply on the current
+screen, each key in brackets: home lists delete and import, Klipy results hide them, and the
+import screen shows only `quit`.
 
 ## Example
 

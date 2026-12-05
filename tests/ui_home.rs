@@ -10,7 +10,8 @@ use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifSource, KlipyError, Page};
 use gif_search::library::Library;
 use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use gif_search::ui::media;
+use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 #[derive(Default)]
 struct FakeSource {
@@ -108,6 +109,13 @@ fn press(runtime: &mut Runtime<AppState>, action: Action) {
     let combo = runtime.state.config.keybinds.get(action)[0].clone();
     runtime.key(key_event(&combo));
     for _ in 0..2 {
+        runtime.frame(1.0 / 60.0);
+    }
+}
+
+fn scroll_to(runtime: &mut Runtime<AppState>, offset: f32) {
+    runtime.update(|_, tx: &mut Tx| tx.scroll_to_instant("grid", 0.0, offset));
+    for _ in 0..4 {
         runtime.frame(1.0 / 60.0);
     }
 }
@@ -265,10 +273,7 @@ fn focus_search_selects_the_query_and_escape_returns_to_the_grid() {
         Some("search"),
         "Escape leaves the search box"
     );
-    assert!(
-        runtime.state.query.text.is_empty(),
-        "Escape clears the query"
-    );
+    assert_eq!(runtime.state.query.text, "b", "Escape keeps the typed text");
     assert!(
         !runtime.state.quit_requested,
         "Escape in the field does not quit"
@@ -315,4 +320,99 @@ fn enter_in_the_home_search_box_starts_a_search() {
     }
 
     assert_eq!(*fake.calls.borrow(), ["cats".to_string()]);
+}
+
+/// A library directory with `count` distinct GIFs plus `extra` names, all copies of the fixture.
+fn library_of(dir: &Path, count: usize, extra: &[&str]) -> PathBuf {
+    let library = dir.join("library");
+    fs::create_dir_all(&library).unwrap();
+    for index in 0..count {
+        fs::copy(
+            fixture("square.gif"),
+            library.join(format!("g{index:03}.gif")),
+        )
+        .unwrap();
+    }
+    for name in extra {
+        fs::copy(fixture("square.gif"), library.join(name)).unwrap();
+    }
+    library
+}
+
+#[test]
+fn a_filter_that_shrinks_the_list_clamps_the_scroll_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    library_of(dir.path(), 200, &["solo.gif"]);
+    let (state, _fake) = start(dir.path());
+    let mut runtime = render(state);
+    scroll_to(&mut runtime, 20.0 * media::row_height());
+    assert!(runtime.state.scroll_y > 0.0, "the library scrolled");
+
+    press(&mut runtime, Action::FocusSearch);
+    type_text(&mut runtime, "solo");
+    for _ in 0..4 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(
+        runtime.state.visible_items().len(),
+        1,
+        "only the matching item stays"
+    );
+    assert_eq!(
+        runtime.state.scroll_y, 0.0,
+        "the offset clamps to the last valid row of the shorter list"
+    );
+}
+
+#[test]
+fn escape_from_the_search_field_keeps_the_scroll_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    library_of(dir.path(), 200, &[]);
+    let (state, _fake) = start(dir.path());
+    let mut runtime = render(state);
+    scroll_to(&mut runtime, 20.0 * media::row_height());
+    let scrolled = runtime.state.scroll_y;
+    assert!(scrolled > 0.0);
+
+    press(&mut runtime, Action::FocusSearch);
+    assert_eq!(
+        runtime.state.scroll_y, scrolled,
+        "focusing the search box does not scroll the grid"
+    );
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..2 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(
+        runtime.state.scroll_y, scrolled,
+        "returning focus to the grid keeps the offset"
+    );
+}
+
+#[test]
+fn deleting_a_library_item_keeps_the_scroll_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    library_of(dir.path(), 200, &[]);
+    let (state, _fake) = start(dir.path());
+    let mut runtime = render(state);
+    runtime.update(|state, _| state.selected = 40);
+    scroll_to(&mut runtime, 10.0 * media::row_height());
+    let scrolled = runtime.state.scroll_y;
+    assert!(scrolled > 0.0);
+
+    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete);
+
+    assert_eq!(runtime.state.items.len(), 199, "one item was deleted");
+    assert!(
+        (runtime.state.scroll_y - scrolled).abs() < 1.0,
+        "the offset is kept across the rebuild: {} vs {scrolled}",
+        runtime.state.scroll_y
+    );
 }

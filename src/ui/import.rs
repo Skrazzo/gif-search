@@ -1,4 +1,4 @@
-//! The import screen: drop zone, picker, previews and the compress option.
+//! The import screen: drop zone, previews and the compress option.
 //!
 //! Previews share [`crate::ui::media::Media`] with the grid: only the visible preview rows
 //! decode, so dropping hundreds of files stays cheap.
@@ -7,8 +7,8 @@ use std::path::Path;
 
 use rune::tok::type_;
 use rune::{
-    Cursor, DragOperation, DragOperations, DropFeedback, El, FileDialogOptions, ScrollSpec,
-    SurfaceFit, Tx, col, el, row, text,
+    Cursor, DragOperation, DragOperations, DropFeedback, El, ScrollSpec, SurfaceFit, Tx, col, el,
+    row, text,
 };
 
 use crate::app::AppState;
@@ -60,19 +60,6 @@ pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
                 .color(colors.muted),
         );
 
-    let choose = button("import-choose", "Choose files", colors).on_press_tx(
-        |_state: &mut AppState, tx: &mut Tx| {
-            tx.open_file(
-                FileDialogOptions::new().filter("Images", EXTENSIONS),
-                |state: &mut AppState, result: rune::FileDialogResult, _tx: &mut Tx| {
-                    if let Ok(Some(path)) = result {
-                        state.add_import_files(&[path]);
-                    }
-                },
-            );
-        },
-    );
-
     let compress = row()
         .key("import-compress")
         .role("checkbox")
@@ -84,7 +71,8 @@ pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
         .center_y()
         .on_press(|state: &mut AppState| state.import_compress = !state.import_compress)
         .child(
-            el().size(16.0, 16.0)
+            el().key("import-compress-box")
+                .size(16.0, 16.0)
                 .radius(3.0)
                 .border(1.0, colors.border)
                 .fill(if state.import_compress {
@@ -132,12 +120,7 @@ pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
             .color(colors.muted),
         );
 
-    let mut controls = row()
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(choose)
-        .child(compress);
+    let mut controls = row().w_full().gap(16.0).center_y().child(compress);
     if state.import_skipped > 0 {
         controls = controls.child(
             text(format!("{} skipped", state.import_skipped))
@@ -191,7 +174,7 @@ fn previews(state: &AppState, colors: Palette, scale: f32) -> El {
                 .media
                 .as_ref()
                 .filter(|_| visible.contains(&index))
-                .map(|media| media.local_image(path, scale));
+                .map(|media| media.preview_image(path, scale));
             rows = rows.child(preview_row(index, path, image, colors));
         }
     }

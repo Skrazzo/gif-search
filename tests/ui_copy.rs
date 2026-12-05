@@ -492,6 +492,6 @@ fn a_failure_status_reverts_to_the_hints_after_its_timeout() {
     runtime.frame(6.0);
     runtime.frame(1.0 / 60.0);
 
-    let hints = footer::hints(&runtime.state.config.keybinds);
+    let hints = footer::hints(&runtime.state.config.keybinds, footer::Screen::Search);
     assert_eq!(footer_text(&runtime), hints);
 }

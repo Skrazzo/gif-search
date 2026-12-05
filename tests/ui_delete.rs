@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gif_search::app::{
     self, AppState, DELETE_ARM_SECONDS, DELETE_REFUSED_SECONDS, Mode, STATUS_DELETE_ARMED,
-    STATUS_DELETE_CACHED_ONLY, StartOptions, view,
+    STATUS_DELETE_CACHED_ONLY, STATUS_DELETE_FAILED, StartOptions, view,
 };
 use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
@@ -158,11 +158,18 @@ fn the_first_delete_press_arms_and_paints_the_danger_border() {
     let files = library_files(&runtime);
     let item = runtime.state.visible_items()[runtime.state.selected].clone();
 
+    // Move the clock off zero so a wrong `now * DELETE_ARM_SECONDS` is distinguishable.
+    runtime.frame(1.0);
     press(&mut runtime, Action::Delete);
 
     let armed = runtime.state.delete_armed.as_ref().expect("armed");
     assert_eq!(armed.id, item.id);
     assert_eq!(Some(armed.kind), item.kind);
+    let remaining = armed.until - runtime.clock;
+    assert!(
+        (remaining - DELETE_ARM_SECONDS).abs() < 0.2,
+        "the arm lasts DELETE_ARM_SECONDS: {remaining}"
+    );
     assert_eq!(
         runtime.state.library.as_ref().unwrap().entries().len(),
         entries,
@@ -235,7 +242,7 @@ fn a_movement_key_cancels_the_arm() {
     assert!(runtime.state.delete_armed.is_none(), "movement cancels");
     assert_eq!(
         footer_text(&runtime),
-        footer::hints(&runtime.state.config.keybinds),
+        footer::hints(&runtime.state.config.keybinds, footer::Screen::Home),
         "hints replace the armed message"
     );
     assert_ne!(
@@ -307,7 +314,7 @@ fn delete_on_a_search_result_is_refused() {
     advance(&mut runtime, frames);
     assert_eq!(
         footer_text(&runtime),
-        footer::hints(&runtime.state.config.keybinds),
+        footer::hints(&runtime.state.config.keybinds, footer::Screen::Search),
         "the refusal times out"
     );
     assert_eq!(
@@ -345,6 +352,107 @@ fn deleting_keeps_the_same_index_when_clamped() {
     press(&mut runtime, Action::Delete);
     assert_eq!(runtime.state.selected, 0);
     assert_eq!(runtime.state.items.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_delete_keeps_the_item_and_reports_the_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = variants(dir.path());
+    let mut runtime = render(start(dir.path()));
+    let item = runtime.state.visible_items()[runtime.state.selected].clone();
+    let files_before = library_files(&runtime);
+    let manifest_before = fs::read(library_dir.join(MANIFEST_NAME)).unwrap();
+
+    // A write-protected library directory makes removing the media file fail.
+    let mut perms = fs::metadata(&library_dir).unwrap().permissions();
+    perms.set_mode(0o555);
+    fs::set_permissions(&library_dir, perms).unwrap();
+
+    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete);
+    // A failure uses the normal status time (seconds), not the frame clock scaled by it.
+    for _ in 0..60 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    let status = runtime.state.status.clone();
+    let still_listed = runtime
+        .state
+        .visible_items()
+        .iter()
+        .any(|visible| visible.id == item.id && visible.kind == item.kind);
+    let still_in_library = runtime
+        .state
+        .library
+        .as_ref()
+        .unwrap()
+        .find(&item.id, item.kind.expect("library item kind"))
+        .is_some();
+    let files_after = library_files(&runtime);
+    let manifest_after = fs::read(library_dir.join(MANIFEST_NAME)).unwrap();
+
+    let mut perms = fs::metadata(&library_dir).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&library_dir, perms).unwrap();
+
+    let status = status.expect("a failed delete is reported in the footer");
+    assert!(
+        status.starts_with(STATUS_DELETE_FAILED),
+        "the message names the failure: {status:?}"
+    );
+    assert!(
+        status.contains(&item.id),
+        "the message names the item's file: {status:?}"
+    );
+    assert!(still_listed, "the item stays in the grid");
+    assert!(still_in_library, "the library still holds the entry");
+    assert!(
+        runtime.state.delete_armed.is_none(),
+        "the next press arms again instead of retrying"
+    );
+    assert_eq!(files_after, files_before, "no media file was removed");
+    assert_eq!(manifest_after, manifest_before, "the manifest is unchanged");
+}
+
+#[test]
+fn deleting_an_item_whose_file_vanished_removes_it_without_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    variants(dir.path());
+    let mut runtime = render(start(dir.path()));
+    let item = runtime.state.visible_items()[runtime.state.selected].clone();
+    let kind = item.kind.expect("library item kind");
+    let entry = runtime
+        .state
+        .library
+        .as_ref()
+        .unwrap()
+        .find(&item.id, kind)
+        .unwrap()
+        .clone();
+    let path = runtime.state.library.as_ref().unwrap().path_for(&entry);
+    fs::remove_file(&path).unwrap();
+
+    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete);
+
+    assert!(
+        runtime
+            .state
+            .library
+            .as_ref()
+            .unwrap()
+            .find(&item.id, kind)
+            .is_none(),
+        "the entry is removed even though its file was already gone"
+    );
+    assert_eq!(
+        runtime.state.status, None,
+        "a missing file counts as deleted, not an error"
+    );
+    assert_eq!(runtime.state.visible_items().len(), 1, "the grid refreshed");
 }
 
 #[test]

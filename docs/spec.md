@@ -15,7 +15,8 @@ Source of truth for the Rust rewrite. The original Python/PySide6 app in the mai
 Target platforms: Linux (Wayland and X11) and macOS. Windows is a later PR.
 
 Done means every checkbox below is satisfied, `just lint` and `just test` pass, and
-`just install` produces a working `gif` command and desktop entry.
+`just install` produces a working `gif` command plus a desktop entry on Linux or an app bundle on
+macOS.
 
 ## Terms
 
@@ -168,7 +169,9 @@ quit = "esc"
 - [ ] Layout: search box on top, results grid in the middle, footer pinned to the bottom.
 - [ ] The grid is responsive: a cell is 250×190, 8 px inner padding, 6 px gutters, and the window shows as many complete columns as fit with a 250 px minimum cell width. At 1040 px wide that is 4 columns; widening adds columns, narrowing removes them.
 - [ ] Selecting a cell never changes its size; the grid reflows instead.
-- [ ] The footer has a 1 px top border using the `border` colour and lists the configured keybindings, wrapping as needed.
+- [ ] The footer has a 1 px top border using the `border` colour and lists the configured
+  keybindings for the current screen, each key in brackets in the `accent` colour followed by its
+  description in `muted`, wrapping as needed.
 - [ ] The footer doubles as the status line: transient messages replace its content temporarily, then the hints return.
 - [ ] All colours come from the config (see Configuration).
 
@@ -205,6 +208,7 @@ quit = "esc"
 
 - [ ] Animated GIF thumbnails, scaled to fit the cell while preserving aspect ratio. (Search results only; library cells follow the rules under Home screen.)
 - [ ] Off-screen cells pause their animation; scrolling resumes them.
+- [ ] Every animation (these thumbnails, the selected library cell, import previews) is decoded at the size it is drawn, never larger than its source. One that is large when fully decoded is streamed: only a few frames are held in memory and the rest are decoded as it plays, trading a little CPU for memory.
 - [ ] The selected cell gets a 2 px `accent` border; a cell pending deletion gets a `danger` border.
 - [ ] Movement uses the configured `move_*` bindings (defaults `h`/`j`/`k`/`l` and arrows) and is clamped to the available results.
 - [ ] The selected cell is kept scrolled into view.
@@ -251,7 +255,8 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 ## Import
 
 - [ ] `import` (default Ctrl+I) replaces the grid with an import screen; it does not launch an external terminal file manager.
-- [ ] The screen has a drop zone for files dragged from a file manager and a "Choose files" button; both accept GIF, WebP, PNG, and JPEG.
+- [ ] The screen has a drop zone for files dragged from a file manager; it accepts GIF, WebP,
+  PNG, and JPEG. Import is drag-and-drop only.
 - [ ] Selected files show previews before importing.
 - [ ] A "Compress" checkbox is checked by default and applies to GIFs; files at or under 500 KiB are not re-compressed.
 - [ ] An "Import" button starts the import and a progress bar next to it shows per-file progress; without compression it completes almost instantly.
@@ -273,9 +278,12 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 ## Other interaction
 
 - [ ] `focus_search` (default `/`) focuses the search box and selects its text.
-- [ ] Escape with the search box focused returns to the home screen, clears the query, and puts focus back on the grid; Escape with the grid focused quits the app.
+- [ ] Escape with the search box focused moves focus to the grid and keeps the typed text;
+  Escape with the grid focused returns from Klipy results to the home library with the full list
+  (query cleared); Escape on the home grid quits the app.
 - [ ] After deleting, the home screen stays up rather than returning to the last search.
-- [ ] All user-visible key hints come from the configured bindings.
+- [ ] All user-visible key hints come from the configured bindings. The footer shows the
+  bindings for the current screen, each key bracketed in the accent colour.
 
 ## Packaging and dev tooling
 

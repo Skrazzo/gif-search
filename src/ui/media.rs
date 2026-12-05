@@ -2,13 +2,14 @@
 //!
 //! Every screen with media (home, search, import previews) goes through [`Media`]. Cells ask for
 //! an image handle; a cell outside the window is never asked for, so Rune's cache never decodes
-//! it, and a remote thumbnail is fetched lazily, at most one request at a time.
+//! it, and a remote thumbnail is fetched lazily, at most one request at a time. Animations decode
+//! at the size they are drawn and stream past [`STREAM_ANIMATIONS_OVER`].
 //!
-//! This module is the only place allowed to call `ImageCache::file`, `ImageCache::load` or
+//! This module is the only place allowed to call `ImageCache` decodes or
 //! `El::on_scroll_offset` (see `tests/single_media_path.rs`).
 
 use std::borrow::Borrow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::ops::Range;
@@ -16,10 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use rune::{Image, ImageCache, Waker};
+use rune::{Image, ImageCache, ImageId, ImageLimits, Waker};
 
 use crate::klipy::GifResult;
 use crate::ui::grid::{CELL_HEIGHT, GUTTER, IMAGE_POINT_SIZE};
+use crate::ui::import::PREVIEW_IMAGE;
 
 /// Visible rows kept below the viewport, so a scroll of a few points into the next row does
 /// not decode it a frame late.
@@ -28,6 +30,23 @@ pub const OVERSCAN_ROWS: usize = 1;
 /// The most media byte arrays kept for reuse (remote thumbnails and library files); the oldest is
 /// evicted first.
 pub const BYTES_CACHE_ENTRIES: usize = 64;
+
+/// The most decoded pixels kept for reuse, summed with [`Image::decoded_bytes`]. Only handles the
+/// last view did not request are evicted, least recently used first, so a screen that needs more
+/// still keeps all of it. Scrolling away and back must not decode the same cell again.
+pub const DECODE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
+
+/// Decoded bytes (mips included) above which an animation streams: Rune keeps frame 0, the
+/// encoded bytes and at most two decoded frames, decoding the rest on its shared `rune-anim`
+/// thread as it plays. Below it every frame stays decoded. The trade, measured on a search page
+/// of about 20 animated cells: each fully decoded GIF costs about 8 MB, each streamed one under
+/// 1% of a core while it plays. 4 MiB used 17% CPU and 120 MB; 8 MiB used 11% and 184 MB.
+pub const STREAM_ANIMATIONS_OVER: u64 = 4 * 1024 * 1024;
+
+/// The limits for an animated decode: fitted to the cell, streamed past [`STREAM_ANIMATIONS_OVER`].
+fn animation_limits() -> ImageLimits {
+    ImageLimits::new().with_stream_animations_over(STREAM_ANIMATIONS_OVER)
+}
 
 /// The height of one grid row: a cell plus the gutter below it.
 pub fn row_height() -> f32 {
@@ -115,6 +134,107 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
+/// A decoded handle cached for reuse: what it was decoded from and the file stamp (if local).
+struct DecodedEntry {
+    stamp: Option<Stamp>,
+    image: Image,
+    /// The [`Decoded::commit`] that last requested this handle.
+    touched: u64,
+}
+
+/// The key a retained decode is cached under: a library file or remote thumbnail, plus the
+/// pixel size it was decoded for ([`max_px`]), so a grid cell and an import preview of one file
+/// are separate decodes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum DecodeKey {
+    File(PathBuf, u32),
+    Remote(String, u32),
+}
+
+/// The longest side, in pixels, a scaled decode fits: Rune's `ceil(size_pt * scale)`.
+fn max_px(size_pt: f32, scale: f32) -> u32 {
+    (size_pt * scale).ceil() as u32
+}
+
+/// A least-recently-used cache of decoded handles, bounded by decoded pixel bytes. A cell that
+/// scrolls back into view reuses its handle instead of asking Rune to decode it again.
+#[derive(Default)]
+struct Decoded {
+    map: HashMap<DecodeKey, DecodedEntry>,
+    order: VecDeque<DecodeKey>,
+    /// The view commit now requesting handles; [`Decoded::sweep`] ends it.
+    commit: u64,
+}
+
+impl Decoded {
+    fn get(&mut self, key: &DecodeKey) -> Option<&DecodedEntry> {
+        let entry = self.map.get_mut(key)?;
+        entry.touched = self.commit;
+        if let Some(position) = self.order.iter().position(|cached| cached == key)
+            && let Some(touched) = self.order.remove(position)
+        {
+            self.order.push_back(touched);
+        }
+        self.map.get(key)
+    }
+
+    fn insert(&mut self, key: DecodeKey, stamp: Option<Stamp>, image: Image) {
+        let entry = DecodedEntry {
+            stamp,
+            image,
+            touched: self.commit,
+        };
+        if self.map.insert(key.clone(), entry).is_none() {
+            self.order.push_back(key);
+        }
+    }
+
+    fn remove(&mut self, key: &DecodeKey) {
+        self.map.remove(key);
+        if let Some(position) = self.order.iter().position(|cached| cached == key) {
+            self.order.remove(position);
+        }
+    }
+
+    /// Decoded pixels retained, counting a shared decode once (Rune deduplicates by content) and
+    /// skipping pending or failed decodes, which report zero.
+    fn decoded_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        self.map
+            .values()
+            .filter(|entry| seen.insert(entry.image.id()))
+            .map(|entry| entry.image.decoded_bytes())
+            .sum()
+    }
+
+    /// Ends the current view commit: drops least recently used handles it did not request until
+    /// the retained pixels fit the budget. Runs between commits, never on access, because only
+    /// then is the whole set a view wants known; evicting a handle a visible cell still wants
+    /// makes the next view decode it again, endlessly. Does nothing when no view requested a
+    /// handle since the last sweep (the view did not run), so idle frames evict nothing.
+    fn sweep(&mut self) {
+        let wanted = |decoded: &Self, key: &DecodeKey| {
+            decoded
+                .map
+                .get(key)
+                .is_some_and(|entry| entry.touched == decoded.commit)
+        };
+        // Requested handles move to the back, so the back says whether a view ran.
+        if !self.order.back().is_some_and(|key| wanted(self, key)) {
+            return;
+        }
+        while self.decoded_bytes() > DECODE_BUDGET_BYTES
+            && let Some(oldest) = self.order.front()
+            && !wanted(self, oldest)
+        {
+            let oldest = oldest.clone();
+            self.order.pop_front();
+            self.map.remove(&oldest);
+        }
+        self.commit += 1;
+    }
+}
+
 /// Library files read off the UI thread for still frames, keyed by path.
 #[derive(Default)]
 struct Files {
@@ -139,6 +259,13 @@ pub struct Media {
     /// Still handles by path and scale, with the stamp they were decoded from. Rune hashes an
     /// image's bytes on every `load_scaled`, so the view reuses a handle instead of asking again.
     stills: RefCell<Fifo<(PathBuf, u32), (Stamp, Image)>>,
+    /// Animated local decodes and remote thumbnails, kept across frames and scroll moves.
+    decoded: RefCell<Decoded>,
+    /// Fresh decodes performed by [`Media::cached_decode`]; a cache hit does not count.
+    decodes: Cell<u64>,
+    /// Retained decodes (animated and stills) seen ready by the last
+    /// [`Media::take_decodes_landed`], so `poll` reports each one that lands once.
+    ready_seen: RefCell<HashSet<ImageId>>,
 }
 
 impl Media {
@@ -156,6 +283,9 @@ impl Media {
             requested: RefCell::new(HashSet::new()),
             modes: RefCell::new(HashMap::new()),
             stills: RefCell::new(Fifo::default()),
+            decoded: RefCell::new(Decoded::default()),
+            decodes: Cell::new(0),
+            ready_seen: RefCell::new(HashSet::new()),
         }
     }
 
@@ -189,15 +319,102 @@ impl Media {
         };
         let bytes = bytes?;
         self.note(&media_key(item));
-        Some(self.cache.load(bytes))
+        Some(self.cached_decode(
+            DecodeKey::Remote(url.to_string(), max_px(IMAGE_POINT_SIZE, scale)),
+            None,
+            || {
+                self.cache.load_scaled_with_limits(
+                    bytes,
+                    IMAGE_POINT_SIZE,
+                    scale,
+                    animation_limits(),
+                )
+            },
+        ))
     }
 
-    /// The animated decode the view uses for a local file (and for import previews). Tests wait
-    /// on it to paint the fixture.
+    /// The animated decode the grid uses for a local file, at cell size. Tests wait on it to
+    /// paint the fixture.
     pub fn local_image(&self, path: &Path, scale: f32) -> Image {
+        self.animated_file(path, IMAGE_POINT_SIZE, scale)
+    }
+
+    /// The animated decode an import preview uses, at preview size. Tests wait on it to paint
+    /// the fixture.
+    pub fn preview_image(&self, path: &Path, scale: f32) -> Image {
+        self.animated_file(path, PREVIEW_IMAGE, scale)
+    }
+
+    /// A local file's animated decode, fitted to `size_pt` square at `scale`.
+    fn animated_file(&self, path: &Path, size_pt: f32, scale: f32) -> Image {
         self.note(&format!("file:{}", path.display()));
         self.mark(path, true);
-        self.cache.file(path, IMAGE_POINT_SIZE, scale)
+        self.cached_decode(
+            DecodeKey::File(path.to_path_buf(), max_px(size_pt, scale)),
+            stamp(path),
+            || {
+                self.cache
+                    .file_scaled_with_limits(path, size_pt, scale, animation_limits())
+            },
+        )
+    }
+
+    /// Whether this item's media is still on its way (a background read or a thumbnail download),
+    /// so its cell should show a spinner. A missing file or a failed read/download is not pending:
+    /// the cell shows the title fallback.
+    pub fn is_pending(&self, item: &GifResult) -> bool {
+        if let Some(path) = &item.file {
+            let Some(stamp) = stamp(path) else {
+                return false;
+            };
+            let files = self.files.lock().expect("media files lock");
+            let cached = files
+                .bytes
+                .get(path)
+                .is_some_and(|(cached, _)| *cached == stamp);
+            !cached && files.failed.get(path) != Some(&stamp)
+        } else {
+            let url = item.thumb.url.trim();
+            if url.is_empty() {
+                return false;
+            }
+            let remote = self.remote.borrow();
+            remote.bytes.get(url).is_none() && !remote.failed.contains(url)
+        }
+    }
+
+    /// The one retained decode path: reuse the handle at this key while its stamp matches, or
+    /// decode now and remember it. A changed file stamp drops the stale handle first, so Rune
+    /// decodes the new bytes rather than handing back the old picture.
+    fn cached_decode(
+        &self,
+        key: DecodeKey,
+        stamp: Option<Stamp>,
+        decode: impl FnOnce() -> Image,
+    ) -> Image {
+        let mut decoded = self.decoded.borrow_mut();
+        if let Some((cached_stamp, image)) = decoded
+            .get(&key)
+            .map(|entry| (entry.stamp, entry.image.clone()))
+        {
+            if cached_stamp == stamp {
+                return image;
+            }
+            // Drop the stale handle before decoding: Rune shares a file decode by path while
+            // any handle is alive, so the old picture would come back otherwise.
+            decoded.remove(&key);
+            drop(image);
+        }
+        let image = decode();
+        self.decodes.set(self.decodes.get() + 1);
+        decoded.insert(key, stamp, image.clone());
+        image
+    }
+
+    /// Fresh decodes performed so far; a cache hit does not count. Tests use it to prove a
+    /// scrolled-back cell reuses its handle.
+    pub fn decodes(&self) -> u64 {
+        self.decodes.get()
     }
 
     fn mark(&self, path: &Path, animated: bool) {
@@ -264,6 +481,30 @@ impl Media {
     /// view runs again and paints the still.
     pub fn take_landed(&self) -> bool {
         std::mem::take(&mut self.files.lock().expect("media files lock").landed)
+    }
+
+    /// Whether a decode finished since the last call. `poll` returns this so the view swaps a
+    /// cell's spinner for the image without waiting for another input event. A failed decode
+    /// counts as landed: its cell falls back to the title.
+    ///
+    /// `poll` runs between view commits, so this also trims retained decodes the last view did
+    /// not request back to [`DECODE_BUDGET_BYTES`]. Pending decodes count zero bytes; once they
+    /// land, the change reported here re-runs the view and the next call checks the budget again.
+    /// A landing is a handle ready now that was not ready last call, so one evicted in the same
+    /// sweep cannot hide it.
+    pub fn take_decodes_landed(&self) -> bool {
+        self.decoded.borrow_mut().sweep();
+        let decoded = self.decoded.borrow();
+        let stills = self.stills.borrow();
+        let ready: HashSet<ImageId> = (decoded.map.values().map(|entry| &entry.image))
+            .chain(stills.map.values().map(|(_, image)| image))
+            .filter(|image| image.is_ready())
+            .map(Image::id)
+            .collect();
+        let mut seen = self.ready_seen.borrow_mut();
+        let changed = !ready.is_subset(&seen);
+        *seen = ready;
+        changed
     }
 
     /// Library paths last requested as animations, sorted.
@@ -388,6 +629,113 @@ mod tests {
     #[test]
     fn an_empty_library_has_no_window() {
         assert_eq!(window(720.0, 0.0, 0, row_height()), 0..0);
+    }
+
+    #[test]
+    fn touching_a_decoded_key_makes_it_the_most_recent() {
+        let media = Media::new(std::sync::Arc::new(|| {}));
+        let image = media.cache.rgba(1, 1, vec![0, 0, 0, 0]);
+        let mut decoded = Decoded::default();
+        let a = DecodeKey::Remote("a".to_string(), 0);
+        let b = DecodeKey::Remote("b".to_string(), 0);
+        decoded.insert(a.clone(), None, image.clone());
+        decoded.insert(b.clone(), None, image);
+
+        decoded.get(&a);
+
+        assert_eq!(decoded.order.front(), Some(&b), "b is now least recent");
+        assert_eq!(decoded.order.back(), Some(&a), "a was touched");
+    }
+
+    #[test]
+    fn removing_a_decoded_key_drops_it_everywhere() {
+        let media = Media::new(std::sync::Arc::new(|| {}));
+        let image = media.cache.rgba(1, 1, vec![0, 0, 0, 0]);
+        let mut decoded = Decoded::default();
+        let a = DecodeKey::Remote("a".to_string(), 0);
+        decoded.insert(a.clone(), None, image.clone());
+        decoded.insert(DecodeKey::Remote("b".to_string(), 0), None, image);
+
+        decoded.remove(&a);
+
+        assert!(decoded.map.get(&a).is_none(), "the handle is dropped");
+        assert!(!decoded.order.contains(&a), "the order forgets it too");
+    }
+
+    /// Requests a decoded 256×256 RGBA handle for `seed` through the retained decode path; each
+    /// seed is distinct content, so Rune decodes it separately.
+    fn decode_seed(media: &Media, seed: usize) -> Image {
+        let side = 256u32;
+        let key = DecodeKey::Remote(format!("https://example.test/{seed}.gif"), 0);
+        let image = media.cached_decode(key, None, || {
+            let mut rgba = vec![0u8; (side * side * 4) as usize];
+            rgba[..8].copy_from_slice(&seed.to_le_bytes());
+            media.cache.rgba(side, side, rgba)
+        });
+        image.wait().unwrap();
+        image
+    }
+
+    /// Decoded bytes of one [`decode_seed`] handle, measured on a throwaway `Media`.
+    fn seed_bytes() -> usize {
+        let bytes = decode_seed(&Media::new(std::sync::Arc::new(|| {})), 0).decoded_bytes();
+        assert!(bytes > 0);
+        bytes
+    }
+
+    #[test]
+    fn decoded_handles_evict_to_the_pixel_budget() {
+        let media = Media::new(std::sync::Arc::new(|| {}));
+        let count = DECODE_BUDGET_BYTES / seed_bytes() + 2;
+        for index in 0..count {
+            decode_seed(&media, index);
+        }
+        // The commit that requested every handle ends: its own handles are never evicted.
+        media.take_decodes_landed();
+        assert_eq!(media.decoded.borrow().map.len(), count);
+
+        // The next commit requests only the newest, so the sweep after it trims the rest.
+        let decodes = media.decodes();
+        decode_seed(&media, count - 1);
+        assert_eq!(
+            media.decodes(),
+            decodes,
+            "the newest decode is still retained"
+        );
+        media.take_decodes_landed();
+
+        let decoded = media.decoded.borrow();
+        assert!(
+            decoded.decoded_bytes() <= DECODE_BUDGET_BYTES,
+            "retained pixels {} exceed the budget",
+            decoded.decoded_bytes()
+        );
+        assert!(decoded.map.len() < count, "the oldest decodes were evicted");
+        assert!(
+            decoded.map.len() > 1,
+            "a cache under the budget keeps more than one handle"
+        );
+    }
+
+    #[test]
+    fn a_decode_landing_in_the_sweep_that_evicts_another_still_repaints() {
+        let media = Media::new(std::sync::Arc::new(|| {}));
+        let fill = DECODE_BUDGET_BYTES / seed_bytes();
+        for index in 0..fill {
+            decode_seed(&media, index);
+        }
+        assert!(media.take_decodes_landed(), "the first decodes landed");
+
+        // The next commit wants one new cell; it lands before `poll`, whose sweep evicts one
+        // old handle, so the count of ready handles is unchanged.
+        decode_seed(&media, fill);
+        let landed = media.take_decodes_landed();
+        assert_eq!(
+            media.decoded.borrow().map.len(),
+            fill,
+            "the setup evicts exactly one handle in the same sweep"
+        );
+        assert!(landed, "the new decode swaps its spinner for the image");
     }
 
     #[test]

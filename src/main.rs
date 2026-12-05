@@ -5,6 +5,9 @@ use gif_search::cli::{self, Command};
 use rune::AppSpec;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    rune::prewarm_gpu();
+
     let command = cli::parse(rune::extra_args().iter().cloned());
     if command == Command::Version {
         println!("gif-search {}", env!("CARGO_PKG_VERSION"));

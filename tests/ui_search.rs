@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::rc::Rc;
 
 use gif_search::app::{self, AppState, Mode, view};
@@ -9,7 +10,7 @@ use gif_search::config::DEFAULT_PER_PAGE;
 use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
 use gif_search::library::{Kind, Library, Source};
-use gif_search::ui::grid;
+use gif_search::ui::{grid, media};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 
 struct FakeSource {
@@ -169,7 +170,11 @@ fn enter_shows_searching_then_loads_page_one_and_moves_focus_to_the_grid() {
         runtime.presented_focus_key().as_deref(),
         Some(first.as_str())
     );
-    assert!(footer_text(&runtime).contains("Copy"), "hints returned");
+    let copy = runtime.state.config.keybinds.get(Action::Copy)[0].render();
+    assert!(
+        footer_text(&runtime).contains(&format!("[{copy}]")),
+        "hints returned"
+    );
 }
 
 #[test]
@@ -274,7 +279,11 @@ fn the_visible_bottom_row_loads_exactly_one_more_page() {
         .collect();
     assert_eq!(ids, ["a", "b"], "later pages append");
     assert!(!runtime.state.has_next);
-    assert!(footer_text(&runtime).contains("Copy"), "hints returned");
+    let copy = runtime.state.config.keybinds.get(Action::Copy)[0].render();
+    assert!(
+        footer_text(&runtime).contains(&format!("[{copy}]")),
+        "hints returned"
+    );
 }
 
 #[test]
@@ -318,7 +327,11 @@ fn an_empty_later_page_stops_pagination_and_restores_the_hints() {
     assert_eq!(fake.calls().len(), 2);
     assert!(!runtime.state.has_next, "pagination stopped");
     let hints = footer_text(&runtime);
-    assert!(hints.contains("Copy"), "hints are back: {hints:?}");
+    let copy = runtime.state.config.keybinds.get(Action::Copy)[0].render();
+    assert!(
+        hints.contains(&format!("[{copy}]")),
+        "hints are back: {hints:?}"
+    );
     assert!(!hints.contains("Loading"), "no loading status: {hints:?}");
 }
 
@@ -428,4 +441,205 @@ fn clearing_the_query_restores_the_library_grid() {
     }
 
     assert_eq!(ids(&runtime), ["saved"], "the library grid is restored");
+}
+
+#[test]
+fn a_new_search_resets_the_scroll_to_the_top() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path().join("library")).unwrap();
+    for index in 0..200u64 {
+        library
+            .add_bytes(
+                &format!("g{index:03}"),
+                &format!("g{index:03}"),
+                Kind::Gif,
+                1,
+                1,
+                Source::Remote,
+                index,
+                b"gif",
+            )
+            .unwrap();
+    }
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["remote"], false))]));
+    let source: Rc<dyn GifSource> = fake;
+    let mut state = AppState {
+        library: Some(library),
+        source,
+        ..AppState::default()
+    };
+    app::refresh_home(&mut state);
+    app::setup(&mut state, std::sync::Arc::new(|| {}));
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    runtime.update(|_, tx: &mut Tx| {
+        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height());
+    });
+    for _ in 0..4 {
+        frame(&mut runtime);
+    }
+    assert!(runtime.state.scroll_y > 0.0, "the library scrolled");
+
+    let focus_search = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    runtime.key(key_event(&focus_search));
+    frame(&mut runtime);
+    runtime.key(KeyEvent {
+        key: Key::Text("g".into()),
+        mods: Mods::default(),
+    });
+    frame(&mut runtime);
+    assert!(
+        runtime.state.scroll_y > 0.0,
+        "the filter matched the whole library, so the offset stayed"
+    );
+
+    press_enter(&mut runtime);
+    frame(&mut runtime);
+
+    assert_eq!(runtime.state.mode, Mode::Search);
+    assert_eq!(
+        runtime.state.scroll_y, 0.0,
+        "a new search shows its results from the top"
+    );
+}
+
+#[test]
+fn the_search_footer_hides_delete_and_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = search_with_library(dir.path(), vec![item("remote")]);
+    let hints = footer_text(&runtime);
+    let keybinds = &runtime.state.config.keybinds;
+
+    for action in [Action::Delete, Action::Import] {
+        let combo = keybinds.get(action)[0].render();
+        assert!(
+            !hints.contains(&format!("[{combo}]")),
+            "{} is hidden on search results: {hints:?}",
+            action.name()
+        );
+    }
+    for action in [Action::Copy, Action::FocusSearch, Action::Quit] {
+        let combo = keybinds.get(action)[0].render();
+        assert!(
+            hints.contains(&format!("[{combo}]")),
+            "{} is shown on search results: {hints:?}",
+            action.name()
+        );
+    }
+}
+
+/// A search-mode runtime over a throwaway library holding one saved item, with the first
+/// result focused.
+fn search_with_library(dir: &Path, items: Vec<GifResult>) -> Runtime<AppState> {
+    let mut library = Library::open(dir).unwrap();
+    library
+        .add_bytes("saved", "Saved", Kind::Gif, 1, 1, Source::Remote, 1, b"gif")
+        .unwrap();
+    let source: Rc<dyn GifSource> = Rc::new(FakeSource::new(Vec::new()));
+    let mut state = AppState {
+        mode: Mode::Search,
+        query: TextEdit::new("cats"),
+        items,
+        source,
+        library: Some(library),
+        ..AppState::default()
+    };
+    app::setup(&mut state, std::sync::Arc::new(|| {}));
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    runtime
+}
+
+#[test]
+fn escape_on_klipy_results_returns_to_the_home_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let results = (0..200)
+        .map(|index| item(&format!("r{index:03}")))
+        .collect();
+    let mut runtime = search_with_library(dir.path(), results);
+    assert_eq!(runtime.presented_focus_key().as_deref(), Some("cell-r000"));
+    runtime.update(|_, tx: &mut Tx| {
+        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height());
+    });
+    for _ in 0..4 {
+        frame(&mut runtime);
+    }
+    assert!(runtime.state.scroll_y > 0.0, "the results scrolled");
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    frame(&mut runtime);
+    assert_eq!(runtime.state.scroll_y, 0.0, "home starts at the top");
+    frame(&mut runtime);
+
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(runtime.state.query.text.is_empty(), "the query is cleared");
+    let ids: Vec<&str> = runtime
+        .state
+        .items
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    assert_eq!(ids, ["saved"], "the full library is back");
+    let first = grid::cell_key(&runtime.state.items[0]);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some(first.as_str()),
+        "focus lands on the library grid"
+    );
+    assert!(
+        !runtime.state.quit_requested,
+        "leaving search does not quit"
+    );
+}
+
+#[test]
+fn three_escapes_from_a_klipy_query_reach_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = search_with_library(dir.path(), vec![item("remote")]);
+    let focus_search = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    runtime.key(key_event(&focus_search));
+    frame(&mut runtime);
+    assert_eq!(runtime.presented_focus_key(), Some("search"));
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..2 {
+        frame(&mut runtime);
+    }
+    assert_eq!(runtime.state.mode, Mode::Search, "Esc 1 leaves the input");
+    assert_eq!(runtime.state.query.text, "cats", "Esc 1 keeps the query");
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some("cell-remote"),
+        "Esc 1 focuses the results grid"
+    );
+    assert!(!runtime.state.quit_requested);
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..2 {
+        frame(&mut runtime);
+    }
+    assert_eq!(runtime.state.mode, Mode::Home, "Esc 2 returns home");
+    assert!(!runtime.state.quit_requested);
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..2 {
+        frame(&mut runtime);
+    }
+    assert!(runtime.state.quit_requested, "Esc 3 quits");
 }

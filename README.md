@@ -17,9 +17,12 @@ A keyboard-driven desktop app for finding GIFs and copying them. Search is provi
 just install
 ```
 
-This builds a release binary, installs it as `~/.local/bin/gif`, and writes
-`~/.local/share/applications/gif.desktop`. Make sure `~/.local/bin` is on your `PATH`.
-`just uninstall` removes both, and is safe to run when they are absent.
+This builds a release binary and installs it as `~/.local/bin/gif`. On Linux it also writes
+`~/.local/share/applications/gif.desktop`; on macOS it installs `~/Applications/gif-search.app`
+(a `Contents/MacOS/gif` executable plus `Contents/Info.plist`) instead, so Spotlight and
+Launchpad find it. Make sure `~/.local/bin` is on your `PATH`.
+`just uninstall` removes the command, the desktop entry and the bundle, and is safe to run when
+they are absent.
 
 ## API key
 
@@ -70,7 +73,7 @@ Results paginate as you reach the bottom, and `Esc` in the search box returns to
 [`docs/keybinds.md`](docs/keybinds.md).
 
 `Ctrl+I` replaces the grid with the import screen: drag GIF, WebP, PNG or JPEG files onto the drop
-zone (or use **Choose files**), leave **Compress GIFs** on to shrink GIFs over 500 KiB, then press
+zone (import is drag-and-drop only), leave **Compress GIFs** on to shrink GIFs over 500 KiB, then press
 **Import**. Originals are never modified; PNG/JPEG files are converted to WebP at native size.
 `Esc` cancels without importing.
 
@@ -91,8 +94,8 @@ The footer shows the current status (`Copying GIF…`, `GIF copied`, `Creating i
 | `just test` | `cargo test` (no network, no display server required) |
 | `just lint` | `cargo fmt --check`, `cargo clippy -- -D warnings`, colour linter |
 | `just setup` | enable the git pre-commit hook |
-| `just install` | release build + `gif` command + desktop entry |
-| `just uninstall` | remove the command and desktop entry |
+| `just install` | release build + `gif` command + desktop entry (app bundle on macOS) |
+| `just uninstall` | remove the command, desktop entry and macOS app bundle |
 
 The project is Rust 2024. Rune is pinned to a `dev` revision in `Cargo.toml`; the `rune`
 skill documents the matching `[patch.crates-io]` block, which must stay on the same revision.

@@ -72,10 +72,15 @@ git diff main -- src > /tmp/review.diff
 cargo mutants --in-diff /tmp/review.diff
 ```
 
-Read `mutants.out/missed.txt`.
+Read `mutants.out/missed.txt`. (`/mutants.out` is gitignored; it is never committed.)
 
 - Every missed mutant is a gap to close, or an equivalent mutant (no observable change)
   with a one-line reason.
+- Binary `main` functions are unobservable to `cargo test`; keep them thin over tested library
+  functions and record `replace main with ()` as a designed survivor. A test that derives a bound
+  from the production constant (the 128 MiB decode budget) cannot catch a mutated constant —
+  only the eviction behaviour at whatever the bound is. Boundary `>` versus `>=`, and a sign
+  flip in a symmetric shape (the spinner's half-ring), are often genuine equivalents; say why.
 - It replaces whole function bodies and swaps operators. It never deletes single
   statements, so cleanup, rollback and `save` calls inside a function still need a hand
   check: delete the line and run the test.
@@ -153,8 +158,15 @@ inventory in `docs/phase-1-todo.md`.
 - Cursor affordances: `rt.pointer_move(x, y); assert_eq!(rt.cursor(), Cursor::Pointer)`
   (import `rune::Cursor`). Pressable elements need an explicit `.cursor(..)`.
 - Use `app::WINDOW_SIZE` for the `Runtime` viewport and bounds; never repeat `(1040.0, 720.0)`.
-- Footer-hint checks derive the expected text from the configured `Keybinds` (for example
-  `combo.render()`), never from the default key names.
+- Footer-hint checks derive the expected text from the configured `Keybinds` and the screen
+  (`footer::hints(keybinds, footer::Screen::…)`), never from default key names. Assert a binding
+  by its bracketed rendered form `format!("[{}]", combo.render())`; that is unique per action
+  because duplicate bindings are a config error. On a rebound key, assert the new bracket is
+  present and the default one is absent.
+- Per-screen footer (T6): home lists move/copy/copy once/image/image once/delete/import/search/
+  quit; Klipy results hide delete and import; import shows only quit (assert exactly one `[` in
+  the text). The base `footer-hints` colour stays muted; bracket accent spans are not in
+  `ElementInfo`, so check them in a snapshot.
 
 ## Library path tests (`tests/library_paths.rs`)
 
@@ -187,7 +199,8 @@ inventory in `docs/phase-1-todo.md`.
 
 - Native `ImageCache::url` cannot fetch. `ui::media::Media` owns the decode cache and a
   bounded URL→bytes cache: the view records at most one pending `sm` URL, `poll` calls
-  `GifSource::download` for it, and the next commit paints `cache.load(bytes)`. A failure is
+  `GifSource::download` for it, and the next commit paints the bytes through
+  `Media::image`. A failure is
   remembered and shows the title fallback; it must not set a footer status.
 - `tests/ui_media.rs` asserts laziness: after a 50-result page lands, no download happened in
   that frame; the visible window's URLs download on the following ticks (one per frame); an
@@ -216,30 +229,63 @@ inventory in `docs/phase-1-todo.md`.
   is never read; an unreadable file is read once; an evicted file is read again. Drive them
   through `Media::image` directly. Check each with the mutation it guards: drop the stamp
   check, keep `wanted` after a read, or drop `take_landed`.
-- `Image::is_animated()` is the check for a still: a `load_scaled` handle is not animated, a
-  `file` handle is.
+- Decode retention: `Media::decodes()` counts fresh decodes, not cache hits. Scroll a 200-file
+  library past the selected row and back and assert the count does not rise
+  (`scrolling_away_and_back_reuses_the_selected_cells_decode`). The 128 MiB pixel budget is a
+  unit test inside `src/ui/media.rs`, because it needs the private `cached_decode` to insert RGBA
+  handles past `DECODE_BUDGET_BYTES`; wait for each decode (a pending one reports 0 bytes), then
+  call `take_decodes_landed()` to end the commit — eviction only happens there, never on access.
+- A visible screen over the budget must settle
+  (`a_screen_needing_more_than_the_decode_budget_settles`): give `FakeSource` a `thumbnail` that
+  returns `solid_bmp(url, 4096)`, a few-kilobyte RLE8 BMP that decodes to 64 MiB. Thumbnails
+  decode at cell size, so run that runtime (and its `media.image` calls) at scale
+  `4096.0 / grid::IMAGE_POINT_SIZE` or the BMP shrinks to 500 px. The colour comes from the URL
+  because Rune shares identical bytes as one decode. Two results exceed the budget; assert
+  `decodes()` stays flat across further frames.
+- Animation memory (`a_large_animation_animates_at_cell_size_without_holding_every_frame`):
+  `tests/fixtures/large.gif` is 24 distinct 600×600 frames, so at scale 2 its frames at cell size
+  cross `media::STREAM_ANIMATIONS_OVER`. A fixture whose frames fit under that threshold stays
+  fully decoded and proves nothing; keep the frames distinct, as Rune may share identical ones.
+  The other side is `a_small_animation_keeps_every_frame_decoded`: `animated.gif` (two 48×48
+  frames) must report `decoded_bytes()` equal to two still frames (a `load_scaled` still is one
+  frame's mip chain); streamed, it reports frame 0 plus its encoded bytes. Do not add a setup
+  check against `STREAM_ANIMATIONS_OVER`: a mutated threshold then fails the setup, not the test.
+- Spinners: a visible cell whose media has not arrived paints `grid::spinner_key(item)`
+  (`spinner-<cell key>`, never counted by the `cell-` filters). There is no spinner for a
+  missing file or a failed read/download, which keep the title fallback, and none for a cell
+  outside `media::window(..)`. Test a no-spinner case on a still cell: the selected cell always
+  gets an animated handle, so `is_pending` has no effect there, and the spinner layout also shows the title, so a title
+  check alone passes with a spinner up. The spinner is replaced
+  by the `-image` element once the decode is ready; `app::poll` sees that through
+  `Media::take_decodes_landed()` (`a_finished_decode_makes_poll_report_a_change`), so a test can
+  wait on a handle and just advance frames. A still's own landing must repaint too
+  (`a_still_cell_swaps_its_spinner_for_the_image_once_decoded`): make the selected item one with
+  no media, so no other landing re-runs the view. Assert the loop advances with
+  `ElementInfo.loop_phase` across frames, never by eye.
+- `Image::is_animated()` is the check for a still: a `load_scaled` handle is not animated,
+  a `Media::local_image` handle is.
 - `tests/single_media_path.rs` is the structural guard: it scans `src/**/*.rs` and fails on
-  `ImageCache::`, `.file(`, `cache.load(` or `on_scroll_offset` outside `src/ui/media.rs`.
+  `ImageCache::`, `.file(`, `.file_scaled`, `cache.load(`, `.load_scaled` or `on_scroll_offset`
+  outside `src/ui/media.rs`.
   Verify it is live by planting `const X: &str = "cache.file(";` in `src/app.rs`, seeing the
   failure name the line, then removing it.
 
 ## Import screen tests (`tests/ui_import.rs`)
 
 - Drive the real binding: `press(runtime, Action::Import)` then assert `Mode::Import`, no
-  `grid` key, `import-drop`/`import-choose`/`import-start` present, `footer-hints` still there.
+  `grid` key, `import-drop`/`import-start` present, `import-choose` **absent** (import is
+  drag-and-drop only), and `footer-hints` still there.
 - Drop files headlessly with `rt.drop_files(paths, Some((x, y)))` at
   `rt.find("import-drop")`; a `.txt` in the same drag is filtered by `accepts_extensions` and
   never reaches the queue. Also call `state.add_import_files(&[txt])` directly to prove the
   queue's own extension guard (a portal can bypass the filter).
-- The picker test: click `import-choose`, advance, assert `rt.file_dialog().is_some()`, then
-  `rt.resolve_file_dialog(Some(path))` and advance. Do it twice with different files to prove
-  accumulation.
 - Preview decode counts come from the same `state.media.requested()` set as the media-window
   tests. For 200 dropped files assert `requested` grew by exactly
   `media::window(import_viewport_h, import_scroll_y, files.len(), import::PREVIEW_HEIGHT)`
   rows, and that `preview-<n>-image` is absent after scrolling past it. `import::PREVIEW_HEIGHT`
   is the row height (one file per row), unlike the grid's cell row.
-- Preview images wait like grid images: `media.local_image(path, scale).wait()`, keep the
+- Preview images wait like grid images, through their own entry point:
+  `media.preview_image(path, scale).wait()` (`local_image` is the grid's cell-size decode), keep the
   handles alive across `rt.update(|_, tx| tx.instant()); rt.frame(..)`, then drop.
 - `tests/fixtures/pixel.png` is the committed PNG preview fixture (never generate one in a
   test).
@@ -270,6 +316,11 @@ inventory in `docs/phase-1-todo.md`.
   `DELETE_REFUSED_SECONDS * 60 + 5` frames the hints are back.
 - Custom binding test: `state.config.keybinds.set(Action::Delete, vec![Combo::parse("x")…])`
   then press it; assert the footer contains `combo.render()` and not the default text.
+- Failed delete: chmod the library directory `0o555` so `fs::remove_file` fails, press twice, and
+  assert the footer starts with `STATUS_DELETE_FAILED`, the item is still in `visible_items()`,
+  and the media listing plus `manifest.json` bytes are unchanged. Read the results, restore
+  `0o755`, then assert. A file deleted behind the app's back still removes its entry, with no
+  error status.
 
 ## Import pipeline tests (`tests/ui_import_pipeline.rs`)
 
@@ -301,6 +352,16 @@ inventory in `docs/phase-1-todo.md`.
   `grid::cell_key`, so count cells with `key.starts_with("cell-") && !key.ends_with("-image")`.
 - An empty home still renders `search`, `grid`, and `footer-hints`; focus comes from `poll`, so
   check `presented_focus_key()` after a frame.
+- Scroll preservation (T1): scroll with `tx.scroll_to_instant("grid", 0.0, offset)` and assert
+  `state.scroll_y`. Rune clamps the offset itself when a filter shrinks the content, but only a
+  frame or two after the new layout — advance a few frames before asserting. New search and going
+  home reset to 0; Escape to the grid and delete keep the offset. Assert a reset after exactly one
+  frame: focusing the first cell scrolls the grid back a frame later even without the reset.
+- Off-screen animation (T4): a visible spinner sets `runtime.animating`; after scrolling the
+  animated cell out and settling, `animating` must be false and `stats.commits` must not grow over
+  idle frames (`scrolled_away_animations_stop_and_idle_frames_do_not_commit`). Rune culls
+  off-screen elements, so this measures the framework and the media window together; the decode
+  request guard is the separate `requested()` test.
 
 ## Image tests (`tests/ui_images.rs`)
 
@@ -311,8 +372,11 @@ inventory in `docs/phase-1-todo.md`.
   rt.frame(..)`, then drop them. Dropping before the commit frees the decode and the view shows
   the fallback. `tx.instant()` matters: `presented()` otherwise returns an in-between spring
   rect after the pending placeholder changes size.
-- Assert the painted `presented("cell-…-image")` rect against `grid::CELL_*`; derive the expected
-  aspect ratio from the decoded `[w, h]`, not from fixture literals.
+- Assert the painted `presented("cell-…-image")` rect against `grid::image_box()`: the cell always
+  paints the full box with `SurfaceFit::Fit`, before and after decode, so a pending image and the
+  decoded one occupy the same rect. The source aspect ratio is preserved by the framework inside
+  that box, not by the element rect; `ElementInfo` exposes no fit mode, so a source scan guards
+  `Fit` versus `Fill`. Import previews are different: they size the element to `grid::fit(..)`.
 - Missing/undecodable files are behaviour: no image element, the title text remains, no panic.
 
 ## Real process runner (`tests/command.rs`)
@@ -433,8 +497,6 @@ is how a manual pass is repeatable:
 [
   {"t": 0.2, "type": "key", "name": "i", "ctrl": true},
   {"t": 0.5, "drop_files": {"paths": ["/a.gif", "/b.png"], "key": "import-drop", "hover": 0.2}},
-  {"t": 0.9, "type": "click", "key": "import-choose"},
-  {"t": 1.3, "type": "file-dialog", "path": "/c.gif"},
   {"t": 1.6, "type": "click", "key": "import-start"},
   {"t": 2.0, "type": "key", "name": "d", "ctrl": true},
   {"t": 2.5, "type": "key", "name": "d", "ctrl": true}
@@ -444,11 +506,17 @@ is how a manual pass is repeatable:
 - Named keys are the key's `dom_name`/`script_name`: `"Escape"` works, `"esc"`/`"escape"` do
   **not** (`unknown key`), while `"Enter"`, `"Left"` etc. match their DOM names.
 - `drop_files` takes `path`s plus a target `key` (element centre) and drops after `hover`
-  seconds; `file-dialog` answers the open dialog the same way a test calls
-  `rt.resolve_file_dialog`.
+  seconds.
+- A throwaway `HOME` starts with no API key, so the key modal blocks the home/import screens and
+  `drop_files` fails with `no element with key "import-drop"`. Pre-write
+  `$HOME/.config/gif-search/config.toml` with `api_key = "test-key"` (plus any `library_path`)
+  before the scripted run; import/delete never touch the network, so a fake key is enough.
 - Use a throwaway `HOME`; startup writes the config and library under it. Inspect
   `$HOME/.local/state/gif-search/manifest.json` plus the directory listing, and compare
   `sha256sum` of the originals before/after to prove they were only read.
+- A `library_path` claim is checkable the same way: pre-write the config with
+  `library_path = "/tmp/…/sync"`, run `--scene home --snap`, and confirm `manifest.json` appears
+  in that directory while the default one is never created.
 - This is also the way to see the real ImageMagick path (a padded 600×600 plasma GIF over
   `500 KiB` for compression; `pixel.png`/`pixel.jpg` for first-frame WebP). The test suite
   still never runs `magick`.
@@ -458,6 +526,10 @@ is how a manual pass is repeatable:
 - Verify install without touching the real home:
   `HOME=/tmp/opencode/install-home just install`, run `…/.local/bin/gif --version`, inspect
   the generated `.desktop`, then run `just uninstall` twice (must stay silent and succeed).
+- On macOS, `just install` also writes `~/Applications/gif-search.app` with
+  `Contents/MacOS/gif` and a `Contents/Info.plist` generated by `gif_search::bundle` (its keys,
+  bundle id, executable and crate version are unit-tested on every OS); `just uninstall` removes
+  the bundle. The Spotlight launch, animated paste and `prewarm_gpu` call are manual Mac checks.
 - Final gate: `env -u DISPLAY -u WAYLAND_DISPLAY cargo test --offline` plus `just lint && just test`.
 
 ## Environment rules
@@ -482,7 +554,7 @@ skill).
 
 This test scans every top-level `tests/*.rs` file for literals copied from production
 defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `palette::DEFAULTS`,
-`keybinds::DEFAULTS`, `footer::hints(&Keybinds::default())`, and `app::WINDOW_SIZE`:
+`keybinds::DEFAULTS`, `footer::hints(&Keybinds::default(), footer::Screen::Home)`, and `app::WINDOW_SIZE`:
 
 - seeded TOML lines (`per_page = …`, role hexes, binding lines),
 - rendered footer hints (`Enter Copy`, `H/J/K/L Move`, …),
@@ -499,12 +571,22 @@ a default, that test is wrong — derive it or move the check into production.
 name, and `just test` runs it with everything else. It walks `src/**/*.rs` itself, so
 it has no external dependencies.
 
+- `tests/theme.rs` also proves config roles reach each screen headlessly: build a sentinel
+  `Palette` (seven distinct hexes), assign `state.config.colors`, render `app::view`, and assert
+  `ElementInfo.fill` / `text_color` / `border_color` on home, search, import and modal. The armed
+  home cell's danger border springs from accent, so advance ~30 frames before comparing. The
+  import checkbox box is keyed `import-compress-box` for its accent fill; the modal link text and
+  primary label are found by their `text` (their elements carry no key).
+
 - Exemption is the exact relative path `src/theme/palette.rs`; there are no globs or
   per-line ignores.
 - It masks `//` and nested `/* */` comments (preserving columns and line numbers) before
   scanning, so a comment that mentions a colour is not paint.
 - It flags `#` + 3/6 hex digits and the constructor spellings `rgb(`, `rgba(`, `hsl(`,
-  `hsla(`, `Color::hex`, `Color::rgb`, `color::hex(`.
+  `hsla(`, `Color::hex`, `Color::rgb` (which also covers `Color::rgba`), `Color::hsl` (covers
+  `Color::hsla`), and `color::*`. A bare `rgb(`/`rgba(`/`hsl(`/`hsla(` preceded by `.` or `::`
+  is a pixel or surface API (`ImageCache::rgba`, `cache.rgba`), not paint, and is skipped; keep
+  the `Color::`/`color::` entries for the colour spellings.
 - `El::fill` takes a `Color`, not a string, so a fake `.fill("#ff0000")` will not compile;
   to verify the linter manually, insert `let _leak = "#ff0000";` into `src/app.rs`, run
   `cargo test --test no_hardcoded_colors`, then remove it.

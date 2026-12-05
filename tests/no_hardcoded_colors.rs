@@ -58,8 +58,13 @@ fn findings_in(path: &Path, source: &str) -> Vec<Finding> {
         "rgba(",
         "hsl(",
         "hsla(",
-        "Color::hex",
         "Color::rgb",
+        "Color::hsl",
+        "Color::hex",
+        "color::rgb(",
+        "color::rgba(",
+        "color::hsl(",
+        "color::hsla(",
         "color::hex(",
     ];
 
@@ -98,12 +103,21 @@ fn findings_in(path: &Path, source: &str) -> Vec<Finding> {
         for constructor in CONSTRUCTORS {
             let mut start = 0;
             while let Some(offset) = line[start..].find(constructor) {
-                findings.push(Finding {
-                    path: path.to_path_buf(),
-                    line: line_number,
-                    literal: constructor.to_string(),
-                });
-                start += offset + constructor.len();
+                let position = start + offset;
+                // A qualified `rgba(`/`rgb(` is a pixel or surface API (`ImageCache::rgba`,
+                // `cache.rgba`), not paint. The colour spellings `Color::rgba` and `color::rgba(`
+                // are matched explicitly above and below.
+                let pixel_api = position > 0
+                    && (bytes[position - 1] == b'.'
+                        || (position > 1 && &bytes[position - 2..position] == b"::"));
+                if !pixel_api {
+                    findings.push(Finding {
+                        path: path.to_path_buf(),
+                        line: line_number,
+                        literal: constructor.to_string(),
+                    });
+                }
+                start = position + constructor.len();
             }
         }
     }
@@ -200,10 +214,26 @@ fn reports_hex_literals_outside_comments() {
 
 #[test]
 fn reports_colour_constructors() {
-    for source in ["rgb(1, 2, 3)", "rgba(1, 2, 3, 0.5)", "hsl(1)", "Color::hex"] {
+    for source in [
+        "rgb(1, 2, 3)",
+        "rgba(1, 2, 3, 0.5)",
+        "hsl(1)",
+        "Color::hex",
+        "Color::rgba(1.0, 1.0, 1.0, 0.5)",
+        "color::hsl(1.0, 0.5, 0.5)",
+    ] {
         let findings = findings_in(Path::new("src/ui/grid.rs"), source);
         assert_eq!(findings.len(), 1, "{source:?} was not reported");
     }
+}
+
+#[test]
+fn qualified_pixel_constructors_are_not_paint() {
+    let source = "\
+let a = cache.rgba(1, 1, vec![0]);
+let b = ImageCache::rgba(1, 1, vec![0]);
+";
+    assert_eq!(findings_in(Path::new("src/ui/media.rs"), source), []);
 }
 
 #[test]

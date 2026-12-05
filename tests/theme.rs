@@ -2,11 +2,14 @@
 
 use std::fs;
 
-use gif_search::app::{self, AppState, view};
+use gif_search::app::{self, AppState, DeleteArm, Mode, view};
 use gif_search::config::{Config, ConfigError};
+use gif_search::klipy::GifResult;
+use gif_search::library::Kind;
 use gif_search::theme::Palette;
 use gif_search::theme::palette::{parse_hex, to_hex, to_rgb8};
-use rune::{Env, Runtime};
+use gif_search::ui::modal::Modal;
+use rune::{Env, Runtime, TextEdit};
 use tempfile::TempDir;
 
 fn no_env(_: &str) -> Option<String> {
@@ -98,6 +101,167 @@ fn every_role_override_reaches_the_view() {
     assert_eq!(
         element("footer-hints").text_color,
         Some(config.colors.muted)
+    );
+}
+
+/// Seven distinct colours, so a role read from the wrong place is visible.
+fn sentinel_palette() -> Palette {
+    Palette {
+        background: parse_hex("#010101").unwrap(),
+        surface: parse_hex("#020202").unwrap(),
+        text: parse_hex("#030303").unwrap(),
+        muted: parse_hex("#040404").unwrap(),
+        accent: parse_hex("#050505").unwrap(),
+        danger: parse_hex("#060606").unwrap(),
+        border: parse_hex("#070707").unwrap(),
+    }
+}
+
+fn sentinel_item() -> GifResult {
+    GifResult {
+        id: "x".to_string(),
+        title: "X".to_string(),
+        file: Some(std::path::PathBuf::from("/tmp/opencode/x.gif")),
+        kind: Some(Kind::Gif),
+        ..GifResult::default()
+    }
+}
+
+fn render(state: AppState) -> Runtime<AppState> {
+    let mut rt = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt
+}
+
+fn element(rt: &Runtime<AppState>, key: &str) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("element {key:?} exists"))
+}
+
+fn text_colour(rt: &Runtime<AppState>, label: &str) -> Option<rune::Color> {
+    rt.elements()
+        .into_iter()
+        .find(|element| element.text.as_deref() == Some(label))
+        .and_then(|element| element.text_color)
+}
+
+#[test]
+fn the_home_screen_paints_roles_from_the_config() {
+    let colors = sentinel_palette();
+    let item = sentinel_item();
+    let mut state = AppState {
+        items: vec![item.clone()],
+        delete_armed: Some(DeleteArm {
+            id: item.id.clone(),
+            kind: Kind::Gif,
+            until: f64::INFINITY,
+        }),
+        ..AppState::default()
+    };
+    state.config.colors = colors;
+    let mut rt = render(state);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(element(&rt, "root").fill, colors.background);
+    assert_eq!(element(&rt, "search").fill, colors.surface);
+    assert_eq!(element(&rt, "search").text_color, Some(colors.text));
+    assert_eq!(element(&rt, "footer-border").fill, colors.border);
+    assert_eq!(element(&rt, "footer-hints").text_color, Some(colors.muted));
+    let cell = element(&rt, "cell-x-gif");
+    assert_eq!(cell.fill, colors.surface, "the cell surface");
+    assert_eq!(
+        cell.border_color,
+        Some(colors.danger),
+        "the armed border is danger"
+    );
+    assert_eq!(text_colour(&rt, "X"), Some(colors.text), "the cell title");
+}
+
+#[test]
+fn the_search_screen_paints_roles_from_the_config() {
+    let colors = sentinel_palette();
+    let mut state = AppState {
+        mode: Mode::Search,
+        query: TextEdit::new("cats"),
+        search_query: "cats".to_string(),
+        items: vec![sentinel_item()],
+        ..AppState::default()
+    };
+    state.config.colors = colors;
+    let rt = render(state);
+
+    assert_eq!(element(&rt, "root").fill, colors.background);
+    assert_eq!(element(&rt, "search").fill, colors.surface);
+    assert_eq!(
+        element(&rt, "cell-x-gif").border_color,
+        Some(colors.accent),
+        "the selected result border is accent"
+    );
+    assert_eq!(element(&rt, "footer-hints").text_color, Some(colors.muted));
+}
+
+#[test]
+fn the_import_screen_paints_roles_from_the_config() {
+    let colors = sentinel_palette();
+    let mut state = AppState::default();
+    state.config.colors = colors;
+    state.open_import();
+    let rt = render(state);
+
+    assert_eq!(element(&rt, "root").fill, colors.background);
+    let drop = element(&rt, "import-drop");
+    assert_eq!(drop.fill, colors.surface);
+    assert_eq!(drop.border_color, Some(colors.border));
+    assert_eq!(
+        element(&rt, "import-compress-box").fill,
+        colors.accent,
+        "the checked box is accent"
+    );
+    assert_eq!(element(&rt, "footer-hints").text_color, Some(colors.muted));
+    assert_eq!(
+        text_colour(&rt, "Import files"),
+        Some(colors.text),
+        "the screen title"
+    );
+}
+
+#[test]
+fn the_modal_paints_roles_from_the_config() {
+    let colors = sentinel_palette();
+    let mut state = AppState {
+        mode: Mode::ApiKeyModal,
+        modal: Some(
+            Modal::new("Key", "Paste it")
+                .with_link("Get key", "https://example.test")
+                .with_input()
+                .with_primary("Save"),
+        ),
+        ..AppState::default()
+    };
+    state.config.colors = colors;
+    let rt = render(state);
+
+    assert_eq!(element(&rt, "modal-backdrop").fill, colors.background);
+    let card = element(&rt, "modal-card");
+    assert_eq!(card.fill, colors.surface);
+    assert_eq!(card.border_color, Some(colors.border));
+    assert_eq!(element(&rt, "modal-title").text_color, Some(colors.text));
+    assert_eq!(element(&rt, "modal-input").fill, colors.background);
+    assert_eq!(element(&rt, "modal-primary").fill, colors.accent);
+    assert_eq!(
+        text_colour(&rt, "Get key"),
+        Some(colors.accent),
+        "the link text"
+    );
+    assert_eq!(
+        text_colour(&rt, "Save"),
+        Some(colors.background),
+        "the primary button's label contrasts the accent"
     );
 }
 

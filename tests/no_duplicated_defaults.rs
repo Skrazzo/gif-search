@@ -62,7 +62,7 @@ fn forbidden_defaults() -> Vec<(String, String)> {
         out.push((format!("the default {name:?} binding"), line));
     }
 
-    for hint in footer::hints(&Keybinds::default()).split("  ·  ") {
+    for hint in footer::hints(&Keybinds::default(), footer::Screen::Home).split("  ·  ") {
         out.push((
             format!("the default footer hint {hint:?}"),
             hint.to_string(),

@@ -44,9 +44,7 @@ fn footer_renders_the_copy_binding() {
         .expect("Copy has a default binding")
         .render();
     assert!(
-        hints
-            .split("  ·  ")
-            .any(|part| part == format!("{combo} Copy")),
+        hints.contains(&format!("[{combo}]")),
         "footer hints should contain the configured copy binding, got {hints:?}"
     );
 }

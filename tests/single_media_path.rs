@@ -8,7 +8,14 @@ use std::path::{Path, PathBuf};
 const EXEMPT: &str = "src/ui/media.rs";
 
 /// The calls that must stay in the media module.
-const FORBIDDEN: &[&str] = &["ImageCache::", ".file(", "cache.load(", "on_scroll_offset"];
+const FORBIDDEN: &[&str] = &[
+    "ImageCache::",
+    ".file(",
+    ".file_scaled",
+    "cache.load(",
+    ".load_scaled",
+    "on_scroll_offset",
+];
 
 fn src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -143,6 +150,8 @@ fn reports_a_decode_outside_the_media_module() {
 fn reports_a_remote_load_and_a_scroll_watcher() {
     for source in [
         "let image = cache.load(bytes);",
+        "let image = cache.load_scaled_with_limits(bytes, 1.0, 1.0, limits);",
+        "let image = cache.file_scaled_with_limits(&path, 1.0, 1.0, limits);",
         "let media = ImageCache::new(waker);",
         ".on_scroll_offset(|pos| watch(pos))",
     ] {

@@ -525,8 +525,12 @@ impl Library {
     }
 
     /// Removes one variant and its file. The other variant of the same id survives.
+    ///
+    /// The file goes first, then the manifest is saved, and only then is memory updated, so a
+    /// failure leaves the in-memory library unchanged. A file that is already missing counts as
+    /// deleted.
     pub fn delete(&mut self, id: &str, kind: Kind) -> Result<bool, LibraryError> {
-        let Some(entry) = self.manifest.remove(id, kind) else {
+        let Some(entry) = self.manifest.find(id, kind).cloned() else {
             return Ok(false);
         };
         let path = self.dir.join(&entry.file);
@@ -535,7 +539,10 @@ impl Library {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(source) => return Err(LibraryError::Io { path, source }),
         }
-        self.save_manifest()?;
+        let mut next = self.manifest.clone();
+        next.remove(id, kind);
+        next.save(&self.manifest_path())?;
+        self.manifest = next;
         Ok(true)
     }
 
