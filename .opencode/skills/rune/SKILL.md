@@ -19,7 +19,7 @@ When the local examples are more useful than the remote docs, read the checkout 
 made at the pinned revision — it is the exact code you compile against:
 
 ```sh
-RUNE_SRC=$(ls -d ~/.cargo/git/checkouts/rune-*/f80b698)
+RUNE_SRC=$(ls -d ~/.cargo/git/checkouts/rune-*/4f424e3)
 grep -rn "pub fn cursor" "$RUNE_SRC/crates/rune/src"
 sed -n '1,120p' "$RUNE_SRC/examples/hello/src/main.rs"
 ```
@@ -36,18 +36,18 @@ Copy the pin below into the workspace root. Cargo does **not** inherit
 
 ```toml
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
 
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
 ```
 
 Keep `winit`/`sctk-adwaita` and `accesskit_atspi_common`/`accesskit_unix` patched together.
@@ -211,7 +211,7 @@ assert_eq!(rt.state.query, "cats");
 (layout rects), and `accessibility_action` cover interaction tests. `cargo test` runs
 without a window. Headless runs skip `on_ready` unless `--realtime` is passed.
 
-## Verified in this repo (rev f80b6982, phase 1)
+## Verified in this repo (rev 4f424e38, phase 3)
 
 The dependency block at the top of this file compiles as written at that rev (2026-12).
 `cargo build` links winit/wayland/xkbcommon fine on Arch.
@@ -295,11 +295,10 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 ## Images in the grid (verified at this rev, phase 2)
 
 - Create the cache once in `AppSpec::setup`: `setup: Some(app::setup)` and
-  `pub fn setup(state: &mut AppState, waker: rune::Waker) {
-      if state.images.is_none() { state.images = Some(ImageCache::new(waker)); }
-  }`.
+  `pub fn setup(state: &mut AppState, waker: rune::Waker) { … Media::new(waker) … }`.
   `Runtime` has no setup hook, so headless tests call `app::setup(&mut state, Arc::new(|| {}))`
-  before `Runtime::new`.
+  before `Runtime::new`. The app wraps the cache in `ui::media::Media`; see the media-window
+  notes below.
 - A local handle is `ImageCache::file(path, size_pt, scale)`. **`ImageCache::url` is web-only**:
   on native it errors with "only web fetches URLs; on native fetch the bytes and call
   `ImageCache::load`". Download the `sm` thumbnail through `GifSource::download` when the page
@@ -307,7 +306,7 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   `cache.load(bytes.clone())`. Klipy's thumbnails can be ~1 MB animated GIFs, so headless snaps
   may still show the placeholder before the decode worker finishes. `file` ignores `size_pt` for decoding but includes it
   in the content key, so the view and a test must pass the **same** size and scale to share one
-  decode. This repo exposes `grid::local_image(cache, path, scale)` using `grid::IMAGE_POINT_SIZE`.
+  decode. This repo exposes `media.local_image(path, scale)` using `grid::IMAGE_POINT_SIZE`.
 - Paint with `el().size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill)`. Size the element to
   the source aspect ratio yourself (`fit`), then `rt.presented(key)` asserts the real ratio;
   `SurfaceFit::Fit` letterboxes inside an element rect and hides the painted ratio.
@@ -329,6 +328,89 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   the commit (works in tests) or advance until settled. The manual `--snap` needs
   `--frames 12 --at 0.2` (one frame is captured before the decode worker finishes).
 
+### Media window (verified, phase 3)
+
+- Only attach an image handle to cells inside the visible window. Handles are cheap per frame
+  but **every** `ImageCache::file` starts a decode of every frame of an animated GIF at full
+  resolution; 200 attached cells stall the cache workers even though the extras are off screen.
+  Build all cells but pass `None` (title fallback) outside the window.
+- Track the scroll offset through `.on_layout` on the **content** (`grid-cells`) and the
+  viewport (`grid`): the content's window `rect[1]` moves by the scroll, so
+  `scroll_y = (grid_top - content_y).max(0.0)`. `on_layout` dirties the view, unlike
+  `El::on_scroll_offset`, which is a live-only callback with no state or `Tx` (use it only for
+  live values such as scroll bars). The grid viewport's own `rect[3]` is the viewport height.
+- One overscan row **below** the viewport keeps a crawl from decoding a row late without
+  keeping the row above alive: scrolling one row drops the first row from the window.
+- Fetch remote thumbnails from `poll`, never from `view`: the view records at most one URL in
+  the media object, `poll` downloads it and stores the bytes, and the next commit paints
+  `cache.load(bytes)`. A failed URL is remembered so it is not retried and keeps the title.
+- **Still frames are free of frame decoding.** `ImageCache::load_scaled(bytes, size_pt, scale)`
+  decodes only the first frame when given a size (the animation path is skipped), so a
+  still cell costs one frame, not every frame. `ImageCache::file` ignores the size and decodes
+  every frame, which is the cost to avoid for off-selection cells. Verified on a 3.5 MB,
+  40-frame GIF: 200 cells at `file` used ~14 s CPU in a 600-frame headless run; the selected
+  animated cell plus still cells used ~3.6 s (the empty-library floor was ~0.9 s).
+- `load_scaled` takes bytes, so the file must be read first. Read it on a background thread,
+  store it in a bounded map, and call the app's waker when the read finishes. `poll` checks
+  a `landed` flag and returns changed, so the view re-runs and paints the still. Reading in
+  `view` or `poll` blocks the UI.
+- Rune hashes the full byte array on every `load_scaled` call (blake3, before the cache
+  lookup). Keep the returned `Image` handle per path and scale and reuse it in the view
+  instead of calling `load_scaled` on each commit.
+- Every cached file is keyed with a `Stamp` (length and mtime, from `fs::metadata`). A file
+  replaced under the same name gets a new stamp, so the old bytes and still are not reused.
+  A missing file (no metadata) is never read. A read that fails is remembered against its
+  stamp: it is retried only once the file changes.
+- `ImageCache::file` shares handles by path too: while an old handle is alive, a new request
+  for the same path returns the old picture. Once every handle is dropped, a new request
+  decodes the new file (checked: an 80×80 file replaced by a 60×100 one).
+- Bounded maps use `Fifo` in `media.rs` (oldest inserted is evicted). Clearing the whole map
+  at a limit drops every visible handle and makes the cells blink.
+- `tests/single_media_path.rs` scans `src/**/*.rs` and fails on `ImageCache::`, `.file(`,
+  `cache.load(` and `on_scroll_offset` outside `src/ui/media.rs`; put all decode/fetch code
+  there and leave a planted call in `src/app.rs` once to confirm the scan is live.
+
+## Delete arming and paint colours (verified, phase 3)
+
+- A handler that needs the frame clock uses `tx.clock()` (seconds), so `on_key` can set
+  `status_until = tx.clock() + 2.0` without waiting for `poll`. The `poll` timeout then clears
+  both the arm and its footer message.
+- `ElementInfo.border_color` is the **presented** colour: a colour change springs, and after
+  one frame it is a blend of the old and new roles (and `tx.instant()` did not settle it in
+  our test). Advance ~20 frames and compare channels with a small tolerance, or assert the
+  colour is nearer the target role than the old one; exact `assert_eq!` fails mid-spring.
+- The cell border is `border(2.0, if armed { danger } else { accent })`; `border_color` is
+  `None` when the width is zero, so an unselected, unarmed cell has no colour to assert.
+
+## File drops and the file picker (verified, phase 3)
+
+- Drop target: `.on_drop_files(|s: &mut S, files: &[PathBuf], tx: &mut Tx| …)` plus
+  `.accepts_files(|path| …)` or `.accepts_extensions(&["gif", "webp"])`. `accepts_*` filters
+  **before** the handler, and a drag with no accepted file passes the element over (an
+  unsupported drop never reaches the app).
+- Headless drop: `rt.drop_files(paths, Some((x, y)))` at `rt.find(drop_key)`; advance a couple
+  of frames before asserting. Drop coordinates are the element centre.
+- **Wayland file managers send Move, not Copy.** A copy-only target gets `set_actions(COPY,
+  COPY)` but Hyprland keeps reporting `wl_data_offer.action(MOVE)`; Rune only delivers a drop
+  whose reported action is in the actions the target advertised, so a default `.on_drop_files`
+  target silently refuses Dolphin/HyprFM drops (`hover true`, then `leave`, no drop). Advertise
+  both and prefer Copy:
+  `DropFeedback::copy().accepts(DragOperations::COPY | DragOperations::MOVE).prefers(DragOperation::Copy)`,
+  attached with `.drop_feedback(|_, _| …)`. Hyprland still reports Move, but the offer is
+  delivered, and Dolphin leaves the source file in place; importing reads the file and writes a
+  copy regardless. Verified with `WAYLAND_DEBUG=1` (`set_actions(3,1)` then `drop`/`finish`)
+  and a real Dolphin drag. `Tx::finish_drop`/`DropFeedback::ask` exist for Ask drops but Ask
+  needs the source to offer the Ask action (Dolphin offers Copy|Move only).
+- Picker: `.on_press_tx(|_, tx| tx.open_file(FileDialogOptions::new().filter("Images",
+  &["gif"]), |s, result, _| match result { Ok(Some(path)) => …, Ok(None) => …, Err(e) => … }))`.
+  `open_file` is single-file; `open_files` is the multi-file variant. Headless tests answer it
+  with `rt.file_dialog()` (Some while open), then `rt.resolve_file_dialog(Some(path))`;
+  `--script` uses `{"type": "file-dialog", "path": …}`. `FileDialogResult` and
+  `FileDialogOptions` are re-exported at the crate root.
+- There is no `checkbox` element: use `el().role("checkbox").label(..).checked(bool)
+  .focusable(true).on_press(|s| s.flag = !s.flag)` and draw the box yourself. `ElementInfo`
+  has no `checked` field, so assert the app flag, not the tree.
+
 ## Escape and quitting (verified)
 
 - Escape while a text field is focused must be handled with `.on_input_key(|s, ev, tx| …)`;
@@ -345,6 +427,15 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   (`tx.focus("search", false)` once). A "focus search" binding handled in the root `on_key`
   calls `tx.focus("search", true)`; root keys are only routed while the field is not focused,
   so the same key typed in the field stays text.
+- **A field's model focus beats `tx.focus` in the same change.** Rune's focus pass takes a
+  field whose `TextEdit::focused` is true ("newly requested") over a `Tx::focus` request, and
+  when nothing else wins it keeps any model-focused field focused. Clearing the claim
+  (`state.query.focused = false`) before the `tx.focus` call is what actually moves focus away.
+  This is why launch focus must clear the search field even though `poll` asks for the cell.
+- `Tx::select_all_text` selects `El::selectable` text, **not** a `text_input`. To focus the
+  field with its query selected (the `focus_search` binding), set the model selection:
+  `state.query.set_selection(0, state.query.text.len())`, then `tx.focus("search", true)`.
+  Typing over the selection replaces it; a test can assert `(anchor, focus) == (0, len)`.
 - A loading state that must be observable cannot be produced by calling the source inside
   the Enter handler: Rune runs `poll` again in the same frame. Use a queued request plus a
   one-frame cooldown that `poll` decrements, then execute; the status paints for a frame.

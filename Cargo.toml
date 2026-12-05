@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -15,15 +15,15 @@ ureq = "2"
 tempfile = "3"
 
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "f80b6982dee46f375e208f601c5f97de2000d3cb" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
 
 # Full DWARF (the default) was ~84% of every artifact: 650MB test binaries and
 # 21G of target/debug. Line tables keep file:line in backtraces at a fraction.

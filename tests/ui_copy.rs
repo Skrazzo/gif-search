@@ -110,7 +110,6 @@ fn library_item(library: &Library, id: &str) -> GifResult {
         kind: Some(Kind::Gif),
         copy: Media::default(),
         thumb: Media::default(),
-        thumb_bytes: None,
     }
 }
 

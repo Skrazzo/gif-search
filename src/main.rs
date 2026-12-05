@@ -12,7 +12,10 @@ fn main() {
     }
 
     rune::run(AppSpec::<AppState> {
-        scenes: &[("home", |state: &mut AppState| state.mode = Mode::Home)],
+        scenes: &[
+            ("home", |state: &mut AppState| state.mode = Mode::Home),
+            ("import", |state: &mut AppState| state.open_import()),
+        ],
         on_key: Some(app::on_key),
         poll: Some(app::poll),
         setup: Some(app::setup),

@@ -159,10 +159,17 @@ fn launch_focuses_the_grid_and_typing_never_enters_text() {
     let (state, _fake) = start(dir.path());
     let mut runtime = render(state);
 
+    let focused = runtime.presented_focus_key();
     assert_ne!(
-        runtime.presented_focus_key().as_deref(),
+        focused.as_deref(),
         Some("search"),
         "the search box is not focused at launch"
+    );
+    assert!(
+        focused
+            .as_deref()
+            .is_some_and(|key| key.starts_with("cell-")),
+        "the grid selection has focus at launch, got {focused:?}"
     );
     type_text(&mut runtime, "j");
     assert!(
@@ -171,7 +178,100 @@ fn launch_focuses_the_grid_and_typing_never_enters_text() {
     );
     assert_eq!(
         runtime.state.selected, 1,
-        "j moved the selection down a row"
+        "the configured down binding moved the selection"
+    );
+}
+
+#[test]
+fn launch_does_not_leave_the_search_box_focused() {
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = dir.path().join("library");
+    fs::create_dir_all(&library_dir).unwrap();
+    fs::copy(fixture("square.gif"), library_dir.join("a.gif")).unwrap();
+    let (mut state, _fake) = start(dir.path());
+    // The first commit can hand the field focus before `poll` asks for the grid; the field's
+    // model then keeps winning unless launch clears it.
+    state.query.focused = true;
+    let runtime = render(state);
+
+    assert_ne!(
+        runtime.presented_focus_key().as_deref(),
+        Some("search"),
+        "the search box is not focused at launch, whatever the first commit did"
+    );
+    assert!(
+        !runtime.state.query.focused,
+        "the field model no longer claims focus"
+    );
+}
+
+#[test]
+fn an_empty_library_launches_with_the_grid_focused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = start(dir.path());
+    let mut runtime = render(state);
+
+    let focused = runtime.presented_focus_key();
+    assert_ne!(
+        focused.as_deref(),
+        Some("search"),
+        "the search box is not focused"
+    );
+    assert_eq!(focused.as_deref(), Some("grid"), "the empty grid has focus");
+    press(&mut runtime, Action::Quit);
+    assert!(
+        runtime.state.quit_requested,
+        "Escape on the empty grid quits"
+    );
+}
+
+#[test]
+fn focus_search_selects_the_query_and_escape_returns_to_the_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = dir.path().join("library");
+    fs::create_dir_all(&library_dir).unwrap();
+    fs::copy(fixture("square.gif"), library_dir.join("a.gif")).unwrap();
+    let (mut state, _fake) = start(dir.path());
+    state.query = rune::TextEdit::new("a");
+    let mut runtime = render(state);
+
+    press(&mut runtime, Action::FocusSearch);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some("search"),
+        "the binding focuses the search box"
+    );
+    assert_eq!(
+        (runtime.state.query.anchor, runtime.state.query.focus),
+        (0, runtime.state.query.text.len()),
+        "the binding selects the whole query"
+    );
+
+    type_text(&mut runtime, "b");
+    assert_eq!(
+        runtime.state.query.text, "b",
+        "typing replaces the selection"
+    );
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..2 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_ne!(
+        runtime.presented_focus_key().as_deref(),
+        Some("search"),
+        "Escape leaves the search box"
+    );
+    assert!(
+        runtime.state.query.text.is_empty(),
+        "Escape clears the query"
+    );
+    assert!(
+        !runtime.state.quit_requested,
+        "Escape in the field does not quit"
     );
 }
 

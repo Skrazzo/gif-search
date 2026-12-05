@@ -15,6 +15,7 @@ pub mod paths;
 pub use manifest::{Entry, Kind, MANIFEST_NAME, Manifest, Source};
 
 use crate::command::CommandRunner;
+use crate::imaging::{ImagingError, compress_gif, first_frame_webp};
 use crate::klipy::{GifResult, GifSource, KlipyError};
 
 /// GIFs above this size are re-encoded with ImageMagick on first save.
@@ -101,7 +102,7 @@ pub fn fetch_gif_bytes(
     }
     let original = source.download(url).map_err(SaveError::Download)?;
     if original.len() as u64 > MAX_GIF_BYTES {
-        compress_or_original(dir, runner, &original)
+        compress_or_original(dir, runner, &original).map_err(SaveError::Library)
     } else {
         Ok(original)
     }
@@ -192,11 +193,113 @@ pub fn save_webp(
     Ok(entry)
 }
 
+/// A file the import screen could not take. The batch counts it as skipped and continues.
+#[derive(Debug)]
+pub enum ImportError {
+    Read { path: PathBuf, source: io::Error },
+    Unsupported,
+    Library(LibraryError),
+    Imaging(ImagingError),
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ImportError::Read { path, source } => write!(f, "{}: {source}", path.display()),
+            ImportError::Unsupported => write!(f, "unsupported file"),
+            ImportError::Library(error) => error.fmt(f),
+            ImportError::Imaging(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
+
+/// Imports one file into the library and returns its manifest entry.
+///
+/// GIFs are copied as-is unless `compress` is set and the file is over [`MAX_GIF_BYTES`];
+/// WebP stays as it is; PNG/JPEG become a first-frame WebP at native size. The source file is
+/// only read. Name collisions get a numeric suffix through [`Library::add_bytes`].
+pub fn import_file(
+    library: &mut Library,
+    runner: &dyn CommandRunner,
+    path: &Path,
+    compress: bool,
+    added_at: u64,
+) -> Result<Entry, ImportError> {
+    let bytes = fs::read(path).map_err(|source| ImportError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let format = sniff(&bytes).ok_or(ImportError::Unsupported)?;
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .ok_or(ImportError::Unsupported)?;
+
+    let (kind, stored) = match format {
+        Format::Gif => {
+            let stored = if compress && bytes.len() as u64 > MAX_GIF_BYTES {
+                compress_or_original(library.dir(), runner, &bytes).map_err(ImportError::Library)?
+            } else {
+                bytes
+            };
+            (Kind::Gif, stored)
+        }
+        Format::Webp => (Kind::Webp, bytes),
+        Format::Png | Format::Jpeg => {
+            let stored = first_frame_bytes(library.dir(), runner, &bytes)?;
+            (Kind::Webp, stored)
+        }
+    };
+
+    let id = library.unique_import_id(stem, kind);
+    library
+        .add_bytes(&id, &id, kind, 0, 0, Source::Import, added_at, &stored)
+        .map_err(ImportError::Library)
+}
+
+/// Decodes a picture's first frame into a native-size WebP through ImageMagick.
+fn first_frame_bytes(
+    dir: &Path,
+    runner: &dyn CommandRunner,
+    original: &[u8],
+) -> Result<Vec<u8>, ImportError> {
+    let input = temp_path(dir, "import-input.gif");
+    let output = temp_path(dir, "import.webp");
+    fs::write(&input, original).map_err(|source| {
+        ImportError::Library(LibraryError::Io {
+            path: input.clone(),
+            source,
+        })
+    })?;
+
+    let encoded = first_frame_webp(runner, &input, &output)
+        .map_err(ImportError::Imaging)
+        .and_then(|()| {
+            fs::read(&output).map_err(|source| {
+                ImportError::Library(LibraryError::Io {
+                    path: output.clone(),
+                    source,
+                })
+            })
+        });
+
+    let _ = fs::remove_file(&input);
+    let _ = fs::remove_file(&output);
+    let bytes = encoded?;
+    if bytes.is_empty() {
+        return Err(ImportError::Imaging(ImagingError::EmptyOutput));
+    }
+    Ok(bytes)
+}
+
 fn compress_or_original(
     dir: &Path,
     runner: &dyn CommandRunner,
     original: &[u8],
-) -> Result<Vec<u8>, SaveError> {
+) -> Result<Vec<u8>, LibraryError> {
     let input = temp_path(dir, "gif");
     let output = temp_path(dir, "compressed.gif");
     std::fs::write(&input, original).map_err(|source| LibraryError::Io {
@@ -204,7 +307,7 @@ fn compress_or_original(
         source,
     })?;
 
-    let compressed = crate::imaging::compress_gif(runner, &input, &output)
+    let compressed = compress_gif(runner, &input, &output)
         .ok()
         .and_then(|()| std::fs::read(&output).ok())
         .filter(|bytes| !bytes.is_empty() && bytes.len() < original.len());
@@ -439,6 +542,18 @@ impl Library {
     fn save_manifest(&self) -> Result<(), LibraryError> {
         self.manifest.save(&self.manifest_path())?;
         Ok(())
+    }
+
+    /// A new import id that does not collide with an existing variant, so two files with the
+    /// same name become `photo` and `photo-1`.
+    fn unique_import_id(&self, stem: &str, kind: Kind) -> String {
+        let mut candidate = stem.to_string();
+        let mut suffix = 1u32;
+        while self.manifest.find(&candidate, kind).is_some() {
+            candidate = format!("{stem}-{suffix}");
+            suffix += 1;
+        }
+        candidate
     }
 
     fn unique_file(&self, id: &str, kind: Kind) -> String {

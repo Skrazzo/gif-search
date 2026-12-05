@@ -175,6 +175,9 @@ quit = "esc"
 ## Home screen (library)
 
 - [ ] Launch shows library items, most recently used first.
+- [ ] Library media is decoded only for cells in the visible window (plus one row below). Only the selected cell animates; the other visible library cells show a still first frame, scaled to the cell size. Off-screen cells are not decoded and show their title.
+- [ ] Still frames are produced from the original file in memory, decoding only the first frame; no thumbnail files are written to the library or elsewhere.
+- [ ] A library cell shows the file on disk under its name: a file replaced by a later import under the same name shows its new still, and a missing file is never read.
 - [ ] On launch the grid has focus and the search box does not: the first thing the user can do is move the selection with the configured movement bindings. Typing on the grid never enters text.
 - [ ] The search box is focused only by the `focus_search` binding (default `/`), which also selects its text. Escape then returns focus to the grid.
 - [ ] While the search box is focused, typing filters the library live, case-insensitively, against the item's title/description (imported items use their filename stem).
@@ -200,7 +203,7 @@ quit = "esc"
 
 ## Results grid
 
-- [ ] Animated GIF thumbnails, scaled to fit the cell while preserving aspect ratio.
+- [ ] Animated GIF thumbnails, scaled to fit the cell while preserving aspect ratio. (Search results only; library cells follow the rules under Home screen.)
 - [ ] Off-screen cells pause their animation; scrolling resumes them.
 - [ ] The selected cell gets a 2 px `accent` border; a cell pending deletion gets a `danger` border.
 - [ ] Movement uses the configured `move_*` bindings (defaults `h`/`j`/`k`/`l` and arrows) and is clamped to the available results.

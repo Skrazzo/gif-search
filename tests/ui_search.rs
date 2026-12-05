@@ -88,11 +88,12 @@ fn key_event(combo: &Combo) -> KeyEvent {
 
 fn runtime_with(source: Rc<FakeSource>, query: &str) -> Runtime<AppState> {
     let source_trait: Rc<dyn GifSource> = source;
-    let state = AppState {
+    let mut state = AppState {
         query: TextEdit::new(query),
         source: source_trait,
         ..AppState::default()
     };
+    app::setup(&mut state, std::sync::Arc::new(|| {}));
     let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
     runtime.on_key = Some(app::on_key);
     runtime.poll = Some(app::poll);
@@ -351,9 +352,10 @@ fn emptying_the_field_in_search_mode_returns_home_without_a_request() {
 }
 
 #[test]
-fn a_landed_page_downloads_its_sm_thumbnails() {
+fn a_landed_page_downloads_its_visible_sm_thumbnails_lazily() {
+    let url = "https://example.test/a-sm.gif";
     let mut result = item("a");
-    result.thumb.url = "https://example.test/a-sm.gif".to_string();
+    result.thumb.url = url.to_string();
     let fake = Rc::new(FakeSource::new(vec![Ok(Page {
         items: vec![result],
         has_next: false,
@@ -362,15 +364,26 @@ fn a_landed_page_downloads_its_sm_thumbnails() {
 
     press_enter(&mut runtime);
     frame(&mut runtime);
+    assert!(
+        fake.downloads.borrow().is_empty(),
+        "landing a page does not download anything eagerly"
+    );
 
+    frame(&mut runtime);
     assert_eq!(
         *fake.downloads.borrow(),
-        ["https://example.test/a-sm.gif"],
-        "the sm thumbnail is fetched through the source"
+        [url],
+        "the visible sm thumbnail is fetched through the source on the next tick"
     );
-    assert_eq!(
-        runtime.state.items[0].thumb_bytes.as_deref(),
-        Some([1u8, 2, 3].as_slice())
+    assert!(
+        runtime
+            .state
+            .media
+            .as_ref()
+            .unwrap()
+            .requested()
+            .contains(&format!("remote:{url}")),
+        "the media path requested the visible thumbnail"
     );
 }
 

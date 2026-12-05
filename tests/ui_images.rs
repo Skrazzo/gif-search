@@ -46,21 +46,29 @@ fn runtime(state: AppState) -> Runtime<AppState> {
     runtime
 }
 
-/// Decodes the same handles the view asks for, then commits one more frame.
+/// Decodes the same handles the view asks for, then commits one more frame. The selected item
+/// (the first one here) is an animation; the others are the still frames the grid shows.
 fn decode_visible(runtime: &mut Runtime<AppState>) {
-    let paths: Vec<PathBuf> = runtime
-        .state
-        .items
-        .iter()
-        .filter_map(|item| item.file.clone())
-        .collect();
-    let cache = runtime.state.images.as_ref().expect("image cache");
+    let items = runtime.state.items.clone();
+    let selected = runtime.state.selected;
+    let mut handles = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        if item.file.is_none() {
+            continue;
+        }
+        let media = runtime.state.media.as_ref().expect("media");
+        let mut handle = None;
+        for _ in 0..500 {
+            if let Some(image) = media.image(item, SCALE, index == selected) {
+                handle = Some(image);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        handles.push(handle.unwrap_or_else(|| panic!("{} never became available", item.id)));
+    }
     // Keep every handle alive until after the commit: dropping the last handle releases the
     // decoded pixels, and the next view would request a fresh (still pending) decode.
-    let handles: Vec<_> = paths
-        .iter()
-        .map(|path| grid::local_image(cache, path, SCALE))
-        .collect();
     for image in &handles {
         let _ = image.wait();
     }
@@ -142,14 +150,14 @@ fn every_source_keeps_its_aspect_ratio() {
     ]));
     decode_visible(&mut runtime);
 
-    let cache = runtime.state.images.as_ref().unwrap();
+    let media = runtime.state.media.as_ref().unwrap();
     for (id, name) in [
         ("portrait", "portrait.gif"),
         ("square", "square.gif"),
         ("wide", "wide.gif"),
     ] {
         let path = fixture(name);
-        let image = grid::local_image(cache, &path, SCALE);
+        let image = media.local_image(&path, SCALE);
         let [source_w, source_h] = image.wait().unwrap();
         let item = local_item(id, path);
         let painted = rect(&runtime, &format!("{}-image", grid::cell_key(&item)));
@@ -205,8 +213,8 @@ fn an_undecodable_file_renders_the_text_fallback() {
 fn an_animated_gif_decodes_as_an_animation() {
     let mut state = state_with(vec![local_item("animated", fixture("animated.gif"))]);
     app::setup(&mut state, Arc::new(|| {}));
-    let cache = state.images.as_ref().unwrap();
-    let image = grid::local_image(cache, &fixture("animated.gif"), SCALE);
+    let media = state.media.as_ref().unwrap();
+    let image = media.local_image(&fixture("animated.gif"), SCALE);
 
     image.wait().unwrap();
 
@@ -216,27 +224,34 @@ fn an_animated_gif_decodes_as_an_animation() {
 #[test]
 fn downloaded_thumbnail_bytes_render_a_remote_result() {
     let bytes: std::sync::Arc<[u8]> = std::fs::read(fixture("square.gif")).unwrap().into();
+    let url = "https://example.test/thumb.gif";
     let item = GifResult {
         id: "remote".to_string(),
         title: "Remote".to_string(),
         thumb: gif_search::klipy::Media {
-            url: "https://example.test/thumb.gif".to_string(),
+            url: url.to_string(),
             width: 80,
             height: 80,
         },
-        thumb_bytes: Some(bytes.clone()),
         ..GifResult::default()
     };
-    let mut state = state_with(vec![item.clone()]);
-    app::setup(&mut state, Arc::new(|| {}));
+    let state = state_with(vec![item.clone()]);
+    state.media.as_ref().unwrap().put_bytes(url, bytes.clone());
     let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, SCALE));
+    runtime.poll = Some(app::poll);
     runtime.frame(0.0);
 
-    let cache = runtime.state.images.as_ref().unwrap();
-    let image = cache.load(bytes);
+    let image = runtime
+        .state
+        .media
+        .as_ref()
+        .unwrap()
+        .image(&item, SCALE, true)
+        .expect("cached remote bytes");
     image.wait().unwrap();
     runtime.update(|_, tx| tx.instant());
     runtime.frame(1.0 / 60.0);
+    drop(image);
 
     assert!(
         runtime

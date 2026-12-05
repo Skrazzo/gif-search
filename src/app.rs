@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rune::tok::type_;
-use rune::{Cx, El, ImageCache, TextEdit, Tx, col, el, text_input};
+use rune::{Cx, El, TextEdit, Tx, col, el, text_input};
 
 use crate::cli::{self, Command};
 use crate::clipboard::{Clipboard, EmptyClipboard, SystemClipboard};
@@ -15,8 +15,9 @@ use crate::keybinds::Action;
 use crate::klipy::{EmptySource, GifResult, GifSource, HttpSource, Media};
 use crate::library::{self, Entry, Kind, Library, paths};
 use crate::requirements;
+use crate::ui::media::Media as MediaPath;
 use crate::ui::modal::{self, Modal, ModalAction};
-use crate::ui::{footer, grid};
+use crate::ui::{footer, grid, import};
 
 const API_KEY_URL: &str = "https://partner.klipy.com/api-keys";
 
@@ -30,12 +31,23 @@ pub const STATUS_CREATING_IMAGE: &str = "Creating image…";
 pub const STATUS_IMAGE_COPIED: &str = "Image copied";
 pub const STATUS_IMAGE_COPIED_ONCE: &str = "Image copied · not saved";
 pub const STATUS_IMAGE_FAILED: &str = "Could not create image";
+pub const STATUS_IMPORTING: &str = "Importing";
+/// How long a library item stays armed before the delete presses must start again.
+pub const DELETE_ARM_SECONDS: f64 = 2.0;
+/// How long the "cached items only" refusal stays in the footer.
+pub const DELETE_REFUSED_SECONDS: f64 = 1.5;
+/// The second half of the armed footer hint; the binding renders in front of it.
+pub const STATUS_DELETE_ARMED: &str = "again to delete · any other key cancels";
+pub const STATUS_DELETE_CACHED_ONLY: &str = "Can only delete cached items";
+pub const STATUS_IMPORTED: &str = "Imported";
+pub const STATUS_SKIPPED: &str = "skipped";
 
 /// Which screen or blocking state the app is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Home,
     Search,
+    Import,
     ApiKeyModal,
     ErrorModal,
 }
@@ -46,6 +58,14 @@ pub struct Request {
     pub query: String,
     pub page: u32,
     pub generation: u64,
+}
+
+/// A pending delete: the variant under the selection and when the arm expires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeleteArm {
+    pub id: String,
+    pub kind: Kind,
+    pub until: f64,
 }
 
 /// One queued copy, executed by `poll` on a later frame so its status paints first.
@@ -87,8 +107,34 @@ pub struct AppState {
     pub initial_focus: bool,
     /// Escape on the grid asked the window to close.
     pub quit_requested: bool,
-    /// Decodes and animates grid media; set by [`setup`] (also usable from headless tests).
-    pub images: Option<ImageCache>,
+    /// The variant armed by a first `delete` press, if any.
+    pub delete_armed: Option<DeleteArm>,
+    /// The single media path (decodes visible items, lazily fetches thumbnails); set by
+    /// [`setup`] (also usable from headless tests).
+    pub media: Option<MediaPath>,
+    /// The grid viewport's measured height, updated by a layout watcher.
+    pub grid_viewport_h: f32,
+    /// The grid viewport's top edge in window points, so the content's position gives the
+    /// current scroll offset.
+    pub grid_top: f32,
+    /// How far the grid is scrolled vertically, in points.
+    pub scroll_y: f32,
+    /// Files queued on the import screen.
+    pub import_files: Vec<PathBuf>,
+    /// The "Compress GIFs" checkbox; checked by default.
+    pub import_compress: bool,
+    /// `(done, total)` while an import runs, for the progress bar.
+    pub import_progress: Option<(u32, u32)>,
+    /// Files the last import could not decode or convert.
+    pub import_skipped: u32,
+    /// A batch is running; Escape does nothing until it finishes.
+    pub import_running: bool,
+    /// The screen Escape returns to (`Home` or `Search`).
+    pub import_return: Mode,
+    /// The preview list's scroll offset, viewport height and top edge.
+    pub import_scroll_y: f32,
+    pub import_viewport_h: f32,
+    pub import_top: f32,
     /// The opened library backing the home screen.
     pub library: Option<Library>,
     pub clipboard: Rc<dyn Clipboard>,
@@ -124,7 +170,20 @@ impl Default for AppState {
             request_cooldown: 0,
             initial_focus: true,
             quit_requested: false,
-            images: None,
+            delete_armed: None,
+            media: None,
+            grid_viewport_h: 0.0,
+            grid_top: 0.0,
+            scroll_y: 0.0,
+            import_files: Vec::new(),
+            import_compress: true,
+            import_progress: None,
+            import_skipped: 0,
+            import_running: false,
+            import_return: Mode::Home,
+            import_scroll_y: 0.0,
+            import_viewport_h: 0.0,
+            import_top: 0.0,
             library: None,
             clipboard: Rc::new(EmptyClipboard),
             runner: Rc::new(SystemRunner),
@@ -143,11 +202,11 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// `AppSpec::setup`: create the image cache with Rune's waker. Tests call it directly with a
+/// `AppSpec::setup`: create the media path with Rune's waker. Tests call it directly with a
 /// no-op waker before building a `Runtime`.
 pub fn setup(state: &mut AppState, waker: rune::Waker) {
-    if state.images.is_none() {
-        state.images = Some(ImageCache::new(waker));
+    if state.media.is_none() {
+        state.media = Some(MediaPath::new(waker));
     }
 }
 
@@ -285,7 +344,6 @@ fn entry_result(library: &Library, entry: &Entry) -> GifResult {
         },
         file: Some(path),
         kind: Some(entry.kind),
-        thumb_bytes: None,
     }
 }
 
@@ -386,6 +444,56 @@ impl AppState {
         self.copy_cooldown = 1;
     }
 
+    /// Opens the import screen, remembering the view Escape returns to. A second call while
+    /// already importing keeps the selected files.
+    pub fn open_import(&mut self) {
+        if self.mode == Mode::Import {
+            return;
+        }
+        self.import_return = self.mode;
+        self.mode = Mode::Import;
+        self.import_files.clear();
+        self.import_compress = true;
+        self.import_progress = None;
+        self.import_skipped = 0;
+        self.import_running = false;
+        self.import_scroll_y = 0.0;
+        self.status = None;
+    }
+
+    /// Adds supported files to the import queue, keeping earlier picks and dropping duplicates.
+    pub fn add_import_files(&mut self, paths: &[PathBuf]) {
+        if self.import_running {
+            return;
+        }
+        for path in paths {
+            if import::is_supported(path) && !self.import_files.contains(path) {
+                self.import_files.push(path.clone());
+            }
+        }
+    }
+
+    /// Cancels the import screen and returns to the view it replaced.
+    pub fn leave_import(&mut self) {
+        if self.mode == Mode::Import {
+            self.mode = self.import_return;
+            self.status = None;
+        }
+    }
+
+    /// Starts the queued batch: one file per `poll` tick, so the progress bar paints.
+    pub fn start_import(&mut self) {
+        if self.import_running || self.import_files.is_empty() {
+            return;
+        }
+        let total = self.import_files.len() as u32;
+        self.import_running = true;
+        self.import_skipped = 0;
+        self.import_progress = Some((0, total));
+        self.status = Some(importing_status(0, total));
+        self.status_until = f64::INFINITY;
+    }
+
     pub fn start_search(&mut self, query: &str) {
         let query = query.trim();
         if query.is_empty() {
@@ -397,6 +505,7 @@ impl AppState {
         self.generation += 1;
         self.items.clear();
         self.selected = 0;
+        self.scroll_y = 0.0;
         self.page = 0;
         self.has_next = false;
         self.status = Some(format!("Searching “{query}”…"));
@@ -639,18 +748,7 @@ pub fn apply_page(
     }
 
     match result {
-        Ok(mut page) => {
-            // Rune's native image cache cannot fetch URLs, so bring the `sm` thumbnails down
-            // with the same source before the grid asks for bytes.
-            for item in &mut page.items {
-                if item.thumb_bytes.is_none() && !item.thumb.url.is_empty() {
-                    item.thumb_bytes = state
-                        .source
-                        .download(&item.thumb.url)
-                        .ok()
-                        .map(|bytes| bytes.into());
-                }
-            }
+        Ok(page) => {
             state.page = page_number;
             state.has_next = page.has_next;
             let page_was_empty = page.items.is_empty();
@@ -691,11 +789,147 @@ pub fn apply_page(
     }
 }
 
+/// The selected home item's manifest variant, when it is a cached library item.
+fn selected_library_variant(state: &AppState) -> Option<(String, Kind)> {
+    let items = state.visible_items();
+    let item = items.get(state.selected)?;
+    let kind = item.kind?;
+    item.file.as_ref()?;
+    state.library.as_ref()?.find(&item.id, kind)?;
+    Some((item.id.clone(), kind))
+}
+
+/// First press arms the selected variant for [`DELETE_ARM_SECONDS`]; a second press removes
+/// that one file and manifest entry. Search results are refused with the cached-only status.
+fn handle_delete(state: &mut AppState, now: f64) -> bool {
+    let Some((id, kind)) = selected_library_variant(state) else {
+        state.delete_armed = None;
+        state.status = Some(STATUS_DELETE_CACHED_ONLY.to_string());
+        state.status_until = now + DELETE_REFUSED_SECONDS;
+        return true;
+    };
+
+    let armed = state.delete_armed.clone();
+    if let Some(armed) = armed
+        && armed.id == id
+        && armed.kind == kind
+        && now < armed.until
+    {
+        if let Some(library) = state.library.as_mut() {
+            let _ = library.delete(&id, kind);
+        }
+        state.delete_armed = None;
+        refresh_home(state);
+        let count = state.visible_items().len();
+        state.selected = state.selected.min(count.saturating_sub(1));
+        state.status = None;
+        state.status_until = 0.0;
+        return true;
+    }
+
+    let binding = state
+        .config
+        .keybinds
+        .get(Action::Delete)
+        .first()
+        .map(|combo| combo.render())
+        .unwrap_or_default();
+    state.delete_armed = Some(DeleteArm {
+        id,
+        kind,
+        until: now + DELETE_ARM_SECONDS,
+    });
+    state.status = Some(format!("{binding} {STATUS_DELETE_ARMED}"));
+    state.status_until = now + DELETE_ARM_SECONDS;
+    true
+}
+
+fn importing_status(done: u32, total: u32) -> String {
+    format!("{STATUS_IMPORTING} {done} / {total}…")
+}
+
+/// Processes the next queued file. One file per tick keeps the progress bar painting; failures
+/// are counted and never stop the batch.
+fn advance_import(state: &mut AppState, now: f64) -> bool {
+    let Some((done, total)) = state.import_progress else {
+        state.import_running = false;
+        return true;
+    };
+    if done >= total {
+        finish_import(state, now, total);
+        return true;
+    }
+
+    let path = state.import_files[done as usize].clone();
+    let added_at = (state.clock)();
+    let compress = state.import_compress;
+    let runner = state.runner.clone();
+    let result = match state.library.as_mut() {
+        Some(library) => library::import_file(library, runner.as_ref(), &path, compress, added_at),
+        None => Err(library::ImportError::Unsupported),
+    };
+    if result.is_err() {
+        state.import_skipped += 1;
+    }
+
+    let next = done + 1;
+    state.import_progress = Some((next, total));
+    state.status = Some(importing_status(next, total));
+    state.status_until = f64::INFINITY;
+    true
+}
+
+fn finish_import(state: &mut AppState, now: f64, total: u32) {
+    let imported = total.saturating_sub(state.import_skipped);
+    state.import_running = false;
+    state.import_progress = None;
+    state.mode = Mode::Home;
+    state.import_files.clear();
+    state.import_return = Mode::Home;
+    state.selected = 0;
+    state.scroll_y = 0.0;
+    refresh_home(state);
+    state.status = Some(if state.import_skipped > 0 {
+        format!(
+            "{STATUS_IMPORTED} {imported} · {} {STATUS_SKIPPED}",
+            state.import_skipped
+        )
+    } else {
+        format!("{STATUS_IMPORTED} {imported}")
+    });
+    state.status_until = now + 5.0;
+}
+
 /// Movement keys, checked against the configured bindings. Root `on_key` is skipped while a
 /// text field has focus, so typing never moves the selection.
 pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if matches!(state.mode, Mode::ApiKeyModal | Mode::ErrorModal) {
         return false;
+    }
+
+    // The import screen replaces the grid: Escape cancels and returns to the previous view,
+    // except mid-batch, where it does nothing. Grid movement/copy keys stay inactive.
+    if state.mode == Mode::Import {
+        if matches!(event.key, rune::Key::Escape) {
+            if !state.import_running {
+                state.leave_import();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // Any key but delete ends a pending delete before it does anything else.
+    let delete_pressed = state
+        .config
+        .keybinds
+        .get(Action::Delete)
+        .iter()
+        .any(|combo| combo.matches(event));
+    if state.delete_armed.is_some() && !delete_pressed {
+        state.delete_armed = None;
+        state.status = None;
+        state.status_until = 0.0;
     }
 
     if matches!(event.key, rune::Key::Escape) {
@@ -712,7 +946,17 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
             .any(|combo| combo.matches(event))
     };
 
+    if bound(Action::Delete) {
+        return handle_delete(state, tx.clock());
+    }
+
+    if bound(Action::Import) {
+        state.open_import();
+        return true;
+    }
+
     if bound(Action::FocusSearch) {
+        state.query.set_selection(0, state.query.text.len());
         tx.focus("search", true);
         return true;
     }
@@ -770,11 +1014,23 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         state.items.clear();
         state.has_next = false;
         state.selected = 0;
+        state.scroll_y = 0.0;
         state.status = None;
         state.request = None;
         state.search_query.clear();
         state.page = 0;
         refresh_home(state);
+        changed = true;
+    }
+
+    if state
+        .delete_armed
+        .as_ref()
+        .is_some_and(|armed| now >= armed.until)
+    {
+        state.delete_armed = None;
+        state.status = None;
+        state.status_until = 0.0;
         changed = true;
     }
 
@@ -804,9 +1060,36 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed |= execute_copy(state, request, now, tx);
     }
 
+    if state.import_running {
+        changed |= advance_import(state, now);
+    }
+
+    // The visible grid asked for one remote thumbnail; fetch it now (never in `view`), so the
+    // next commit paints it. A failure leaves the title fallback and never fails the page.
+    if let Some(media) = state.media.as_ref()
+        && let Some(url) = media.pending()
+    {
+        match state.source.download(&url) {
+            Ok(bytes) => media.put_bytes(&url, bytes),
+            Err(_) => media.fail(&url),
+        }
+        changed = true;
+    }
+    if state
+        .media
+        .as_ref()
+        .is_some_and(|media| media.take_landed())
+    {
+        changed = true;
+    }
+
     if state.initial_focus && matches!(state.mode, Mode::Home | Mode::Search) {
         // Home and a page with results focus the grid, so movement and Enter act on the
         // selection immediately. An empty search page keeps the search box for a retry.
+        //
+        // A field whose model still says focused wins over a `tx.focus` request in the same
+        // change, so launch clears that claim first; otherwise the search box keeps focus.
+        state.query.focused = false;
         match state.items.first() {
             Some(item) => tx.focus(grid::cell_key(item), false),
             None if state.mode == Mode::Search => tx.focus("search", false),
@@ -875,6 +1158,7 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let colors = state.config.colors;
     match state.mode {
         Mode::Home | Mode::Search => home_shell(state, colors, cx.env().scale),
+        Mode::Import => import_shell(state, colors, cx.env().scale),
         Mode::ApiKeyModal | Mode::ErrorModal => {
             let modal_layer = match &state.modal {
                 Some(modal) => modal::view(modal, colors, modal_handlers()),
@@ -888,6 +1172,21 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(modal_layer)
         }
     }
+}
+
+fn import_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El {
+    col()
+        .key("root")
+        .w_full()
+        .h_full()
+        .fill(colors.background)
+        .on_key(on_key)
+        .child(import::view(state, colors, scale))
+        .child(footer::view(
+            colors,
+            &state.config.keybinds,
+            state.status.as_deref(),
+        ))
 }
 
 fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El {
@@ -912,6 +1211,7 @@ fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El
                 state.mode = Mode::Home;
                 state.has_next = false;
                 state.selected = 0;
+                state.scroll_y = 0.0;
                 state.status = None;
                 state.request = None;
                 state.search_query.clear();
@@ -929,7 +1229,6 @@ fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El
             state.start_search(&query);
         });
 
-    let items = state.visible_items();
     let empty = if state.mode == Mode::Search {
         "No results."
     } else {
@@ -943,14 +1242,7 @@ fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El
         .fill(colors.background)
         .on_key(on_key)
         .child(col().w_full().padding(16.0).child(search))
-        .child(grid::view(
-            &items,
-            state.selected,
-            colors,
-            empty,
-            state.images.as_ref(),
-            scale,
-        ))
+        .child(grid::view(state, colors, empty, scale))
         .child(footer::view(
             colors,
             &state.config.keybinds,

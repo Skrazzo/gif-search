@@ -113,7 +113,6 @@ fn local_item(library: &Library, entry: &Entry) -> GifResult {
         kind: Some(entry.kind),
         copy: Media::default(),
         thumb: Media::default(),
-        thumb_bytes: None,
     }
 }
 

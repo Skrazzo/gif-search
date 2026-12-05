@@ -64,9 +64,18 @@ gif cats and dogs   # start a Klipy search immediately
 gif --version       # print the version and exit
 ```
 
-Type to filter once the search box has focus. Press `Enter` to search Klipy; results paginate as you
-reach the bottom. Use the configured movement keys to move the selection, the search key to focus
-the search box, and the quit key to quit. See [`docs/keybinds.md`](docs/keybinds.md).
+The grid has focus at launch. Use the configured movement keys to move the selection; press the
+search key (`/`) to focus the search box and filter the library, then `Enter` to search Klipy.
+Results paginate as you reach the bottom, and `Esc` in the search box returns to the grid. See
+[`docs/keybinds.md`](docs/keybinds.md).
+
+`Ctrl+I` replaces the grid with the import screen: drag GIF, WebP, PNG or JPEG files onto the drop
+zone (or use **Choose files**), leave **Compress GIFs** on to shrink GIFs over 500 KiB, then press
+**Import**. Originals are never modified; PNG/JPEG files are converted to WebP at native size.
+`Esc` cancels without importing.
+
+`Ctrl+D` on a library item arms deletion for two seconds (danger border and a footer hint); press it
+again to delete that one variant. Any other key cancels.
 
 On a result (or a library item), `Enter` copies the GIF, `Ctrl+Enter` copies it without saving
 to the library, `Shift+Enter` copies an image of its first frame as lossy WebP, and

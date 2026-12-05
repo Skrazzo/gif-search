@@ -183,15 +183,112 @@ inventory in `docs/phase-1-todo.md`.
   suffixed name (`a_b-1.gif`).
 - Also cover a collision with an untracked file already on disk: it must keep its bytes.
 
-## Remote thumbnail regression (`tests/ui_images.rs`, `tests/ui_search.rs`)
+## Remote thumbnails and the media window (`tests/ui_media.rs`, `tests/ui_images.rs`)
 
-- Native `ImageCache::url` cannot fetch; a search result carries downloaded `thumb_bytes` and
-  the grid calls `cache.load(bytes)`. `apply_page` must download each non-empty `sm` URL
-  through `GifSource::download`; `tests/ui_search.rs` records that call and asserts
-  `thumb_bytes`. `tests/ui_images.rs` then covers painting it without network by
-  constructing a `GifResult` with `thumb_bytes: Some(fixture GIF bytes)`, `file: None`, then
-  `cache.load(bytes)` + `image.wait()` and asserting the `-image` element. This was the
-  Phase-2 manual-pass bug.
+- Native `ImageCache::url` cannot fetch. `ui::media::Media` owns the decode cache and a
+  bounded URL→bytes cache: the view records at most one pending `sm` URL, `poll` calls
+  `GifSource::download` for it, and the next commit paints `cache.load(bytes)`. A failure is
+  remembered and shows the title fallback; it must not set a footer status.
+- `tests/ui_media.rs` asserts laziness: after a 50-result page lands, no download happened in
+  that frame; the visible window's URLs download on the following ticks (one per frame); an
+  off-screen URL never appears in the recorder. Seed the media object with
+  `app::setup(&mut state, Arc::new(|| {}))` in every search runtime helper, or no thumbnail
+  code runs at all.
+- Media window tests build a 200-file temp library and read the answer from
+  `state.media.requested()` (a sorted set of `file:<path>` / `remote:<url>` keys). Compute the
+  expected rows with `media::window(state.grid_viewport_h, state.scroll_y, rows)` and sort the
+  expected paths — the manifest orders a freshly copied library by mtime, so filename order is
+  not the grid order.
+- Scroll deterministically with `rt.update(|_, tx| tx.scroll_to_instant("grid", 0.0,
+  media::row_height()))`, then a few frames; assert `state.scroll_y` moved, the first row's
+  `-image` element is gone and the next row's is present.
+- Decode mode is observable: `Media::animated_paths()` and `still_paths()` list the mode last
+  requested for each library path. They are recorded during `view`, before any read lands, so
+  they prove what was *requested*, not what was painted. Name such tests `…_requested_…`.
+- Background reads land later, so tests must not assume a still is visible after the first
+  frame. Use a bounded loop (`settle(runtime, |state| …)` or `wait_for(|| media.image(..))`)
+  that panics on timeout. Never write an unbounded `loop`: a missing image then hangs the
+  suite instead of failing.
+- `Media::take_landed()` consumes the flag, and `Runtime::frame` calls `poll`, which consumes it
+  too. To test the repaint hook, read `app::poll` through `rt.update(|s, tx| …)` without calling
+  `rt.frame` in between (see `a_landed_still_makes_poll_report_a_change`).
+- Media cache rules (`tests/ui_media.rs`): a replaced file shows its new still; a missing file
+  is never read; an unreadable file is read once; an evicted file is read again. Drive them
+  through `Media::image` directly. Check each with the mutation it guards: drop the stamp
+  check, keep `wanted` after a read, or drop `take_landed`.
+- `Image::is_animated()` is the check for a still: a `load_scaled` handle is not animated, a
+  `file` handle is.
+- `tests/single_media_path.rs` is the structural guard: it scans `src/**/*.rs` and fails on
+  `ImageCache::`, `.file(`, `cache.load(` or `on_scroll_offset` outside `src/ui/media.rs`.
+  Verify it is live by planting `const X: &str = "cache.file(";` in `src/app.rs`, seeing the
+  failure name the line, then removing it.
+
+## Import screen tests (`tests/ui_import.rs`)
+
+- Drive the real binding: `press(runtime, Action::Import)` then assert `Mode::Import`, no
+  `grid` key, `import-drop`/`import-choose`/`import-start` present, `footer-hints` still there.
+- Drop files headlessly with `rt.drop_files(paths, Some((x, y)))` at
+  `rt.find("import-drop")`; a `.txt` in the same drag is filtered by `accepts_extensions` and
+  never reaches the queue. Also call `state.add_import_files(&[txt])` directly to prove the
+  queue's own extension guard (a portal can bypass the filter).
+- The picker test: click `import-choose`, advance, assert `rt.file_dialog().is_some()`, then
+  `rt.resolve_file_dialog(Some(path))` and advance. Do it twice with different files to prove
+  accumulation.
+- Preview decode counts come from the same `state.media.requested()` set as the media-window
+  tests. For 200 dropped files assert `requested` grew by exactly
+  `media::window(import_viewport_h, import_scroll_y, files.len(), import::PREVIEW_HEIGHT)`
+  rows, and that `preview-<n>-image` is absent after scrolling past it. `import::PREVIEW_HEIGHT`
+  is the row height (one file per row), unlike the grid's cell row.
+- Preview images wait like grid images: `media.local_image(path, scale).wait()`, keep the
+  handles alive across `rt.update(|_, tx| tx.instant()); rt.frame(..)`, then drop.
+- `tests/fixtures/pixel.png` is the committed PNG preview fixture (never generate one in a
+  test).
+- `rt.drop_files` bypasses the OS action negotiation, so it cannot catch a Wayland file-manager
+  regression. `src/ui/import.rs` has a unit test on `drop_feedback()` (Copy preferred, Move
+  advertised); re-check a real drag with `WAYLAND_DEBUG=1`: the target must send
+  `set_actions(3, 1)` (copy|move, copy preferred) and the source must send `drop`; a copy-only
+  target gets `set_actions(1,1)` and Hyprland drops the offer. Use a disposable copy of the
+  dragged file and confirm it still exists afterwards.
+- Frame bound test: compare `presented("import-list")` bottom with `presented("footer")` top;
+  the import screen uses `.grow(1.0).min_h(0.0)` so the list (not the page) scrolls.
+
+## Delete tests (`tests/ui_delete.rs`)
+
+- Build a temp library with both variants of one id (`cat.gif` + `cat.webp`), render home, and
+  press the configured `Action::Delete`. First press: `state.delete_armed` is Some and the
+  library directory listing (media files only) is unchanged.
+- Danger border: read `ElementInfo.border_color` for `grid::cell_key(selected item)` after
+  ~20 frames and compare channels to `state.config.colors.danger` within `0.01`; the colour
+  springs from accent, so exact equality fails.
+- Second press: assert the armed kind's entry is gone (`library.find(..).is_none()`), its file
+  is gone, the other variant survives, `Mode::Home` and the clamped index.
+- Cancellation: any movement press clears `delete_armed` and restores `footer::hints`;
+  advancing `DELETE_ARM_SECONDS * 60 + 5` frames expires it. Assert a following delete only
+  arms again (entry count unchanged).
+- Refusal: seed `Mode::Search` with a `GifResult` without a file, press delete, and assert
+  `state.status == Some(STATUS_DELETE_CACHED_ONLY)`; after
+  `DELETE_REFUSED_SECONDS * 60 + 5` frames the hints are back.
+- Custom binding test: `state.config.keybinds.set(Action::Delete, vec![Combo::parse("x")…])`
+  then press it; assert the footer contains `combo.render()` and not the default text.
+
+## Import pipeline tests (`tests/ui_import_pipeline.rs`)
+
+- `library::import_file(library, runner, path, compress, added_at)` is the per-file unit; the
+  app calls it from `poll`, one file per tick. Call `state.start_import()` (or click
+  `import-start`) then one `frame` per expected file, asserting
+  `state.import_progress == Some((n, total))` each time; the next tick finalises and clears it.
+- `FakeRunner` writes canned bytes to `args.last()`: a `.gif` output is the compressed result,
+  a `.webp` output the encoded picture. Big GIFs are the fixture bytes resized to
+  `MAX_GIF_BYTES as usize + 1` (0xff padding keeps the GIF magic); a small GIF asserts zero
+  magick calls and byte-identical storage.
+- Same-name imports become `cat.gif`/`cat-1.gif` because `unique_import_id` runs before
+  `add_bytes` (which would otherwise bump the existing id instead of adding a copy).
+- mtime immutability: set it with `File::options().write(true)` +
+  `set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(n)))`, and use
+  whole seconds so the filesystem cannot round differently.
+- A `.gif` holding text is the supported-extension undecodable case (sniff returns None);
+  a failing fake magick covers the conversion-failure skip. Both count `import_skipped` and
+  the batch continues.
 
 ## Library scan tests (`tests/library_scan.rs`, `tests/ui_home.rs`)
 
@@ -209,7 +306,7 @@ inventory in `docs/phase-1-todo.md`.
 
 - Fixtures are tiny real GIF/WebP files under `tests/fixtures/`; never generate them in a test
   and never call `magick`.
-- Decode through `grid::local_image(cache, path, scale)` so the test shares the view's
+- Decode through `state.media.local_image(path, scale)` so the test shares the view's
   content-keyed decode, keep the handles alive across `rt.update(|_, tx| tx.instant());
   rt.frame(..)`, then drop them. Dropping before the commit frees the decode and the view shows
   the fallback. `tx.instant()` matters: `presented()` otherwise returns an in-between spring
@@ -326,6 +423,35 @@ inventory in `docs/phase-1-todo.md`.
   explicit click.
 - Pagination tests loop a bounded number of frames, then assert the exact call list; do not
   poll forever.
+
+## Scripted end-to-end pass (`--script`)
+
+The debug binary can drive the real app headlessly with `--script file.json --frames N`, which
+is how a manual pass is repeatable:
+
+```json
+[
+  {"t": 0.2, "type": "key", "name": "i", "ctrl": true},
+  {"t": 0.5, "drop_files": {"paths": ["/a.gif", "/b.png"], "key": "import-drop", "hover": 0.2}},
+  {"t": 0.9, "type": "click", "key": "import-choose"},
+  {"t": 1.3, "type": "file-dialog", "path": "/c.gif"},
+  {"t": 1.6, "type": "click", "key": "import-start"},
+  {"t": 2.0, "type": "key", "name": "d", "ctrl": true},
+  {"t": 2.5, "type": "key", "name": "d", "ctrl": true}
+]
+```
+
+- Named keys are the key's `dom_name`/`script_name`: `"Escape"` works, `"esc"`/`"escape"` do
+  **not** (`unknown key`), while `"Enter"`, `"Left"` etc. match their DOM names.
+- `drop_files` takes `path`s plus a target `key` (element centre) and drops after `hover`
+  seconds; `file-dialog` answers the open dialog the same way a test calls
+  `rt.resolve_file_dialog`.
+- Use a throwaway `HOME`; startup writes the config and library under it. Inspect
+  `$HOME/.local/state/gif-search/manifest.json` plus the directory listing, and compare
+  `sha256sum` of the originals before/after to prove they were only read.
+- This is also the way to see the real ImageMagick path (a padded 600×600 plasma GIF over
+  `500 KiB` for compression; `pixel.png`/`pixel.jpg` for first-frame WebP). The test suite
+  still never runs `magick`.
 
 ## Packaging checks
 

@@ -1,17 +1,16 @@
 //! Responsive results grid: fixed 250×190 cells, 6 px gutters, 8 px padding.
 //!
-//! A cell paints its media with Rune's `ImageCache` (which decodes GIF/WebP/APNG frames on a
-//! worker and only advances an animation while the element is drawn). When the file is
-//! missing, still decoding, or undecodable, the cell falls back to its title text.
-
-use std::path::Path;
+//! A cell paints its media through [`crate::ui::media::Media`], which decodes local files and
+//! fetches remote thumbnails only for the visible window. When the file is missing, still
+//! decoding, or undecodable, the cell falls back to its title text.
 
 use rune::tok::type_;
-use rune::{Cursor, El, Image, ImageCache, ScrollSpec, SurfaceFit, col, el, row, text};
+use rune::{Cursor, El, Image, ScrollSpec, SurfaceFit, col, el, row, text};
 
 use crate::app::AppState;
 use crate::klipy::GifResult;
 use crate::theme::Palette;
+use crate::ui::media;
 
 pub const CELL_WIDTH: f32 = 250.0;
 pub const CELL_HEIGHT: f32 = 190.0;
@@ -45,20 +44,17 @@ pub fn cell_key(item: &GifResult) -> String {
     }
 }
 
-/// The decoded handle the grid uses for a local file. Tests call this with the same scale to
-/// wait for the exact decode the view requested.
-pub fn local_image(cache: &ImageCache, path: &Path, scale: f32) -> Image {
-    cache.file(path, IMAGE_POINT_SIZE, scale)
-}
+pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
+    let items = state.visible_items();
+    let columns = columns(state.grid_width);
+    let rows = items.len().div_ceil(columns);
+    let visible_rows = media::window(
+        state.grid_viewport_h,
+        state.scroll_y,
+        rows,
+        media::row_height(),
+    );
 
-pub fn view(
-    items: &[&GifResult],
-    selected: usize,
-    colors: Palette,
-    empty: &str,
-    images: Option<&ImageCache>,
-    scale: f32,
-) -> El {
     let mut cells = row()
         .key("grid-cells")
         .role("listbox")
@@ -69,6 +65,7 @@ pub fn view(
         .padding(PADDING)
         .on_layout(|state: &mut AppState, rect: [f32; 4]| {
             state.grid_width = rect[2];
+            state.scroll_y = (state.grid_top - rect[1]).max(0.0);
         });
 
     if items.is_empty() {
@@ -80,7 +77,16 @@ pub fn view(
         );
     } else {
         for (index, item) in items.iter().enumerate() {
-            let mut child = cell(item, index, index == selected, colors, images, scale);
+            let on_screen = visible_rows.contains(&(index / columns));
+            let image = state
+                .media
+                .as_ref()
+                .filter(|_| on_screen)
+                .and_then(|media| media.image(item, scale, index == state.selected));
+            let armed = state.delete_armed.as_ref().is_some_and(|arm| {
+                index == state.selected && arm.id == item.id && Some(arm.kind) == item.kind
+            });
+            let mut child = cell(item, index, index == state.selected, armed, colors, image);
             if index + 1 == items.len() {
                 child = child.on_visible(|state: &mut AppState, visible, _tx: &mut rune::Tx| {
                     if visible {
@@ -101,6 +107,10 @@ pub fn view(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .on_layout(|state: &mut AppState, rect: [f32; 4]| {
+            state.grid_viewport_h = rect[3];
+            state.grid_top = rect[1];
+        })
         .child(cells)
 }
 
@@ -108,17 +118,10 @@ fn cell(
     item: &GifResult,
     index: usize,
     selected: bool,
+    armed: bool,
     colors: Palette,
-    images: Option<&ImageCache>,
-    scale: f32,
+    image: Option<Image>,
 ) -> El {
-    let image = images.and_then(|cache| match (&item.file, &item.thumb_bytes) {
-        (Some(path), _) => Some(local_image(cache, path, scale)),
-        // Native Rune cannot fetch URLs; the app downloads search thumbnails first.
-        (None, Some(bytes)) => Some(cache.load(bytes.clone())),
-        _ => None,
-    });
-
     let content = match image {
         // Keep the (possibly still pending) image element in the tree: its Pixels keep the
         // cache's decode alive, and the cache waker repaints this cell when frames land.
@@ -157,8 +160,15 @@ fn cell(
         .radius(6.0)
         .padding(PADDING)
         .fill(colors.surface)
-        .border(if selected { 2.0 } else { 0.0 }, colors.accent)
-        .on_press(move |state: &mut AppState| state.selected = index)
+        .border(
+            if selected || armed { 2.0 } else { 0.0 },
+            if armed { colors.danger } else { colors.accent },
+        )
+        .on_press(move |state: &mut AppState| {
+            state.selected = index;
+            state.delete_armed = None;
+            state.status = None;
+        })
         .on_key(crate::app::on_key)
         .child(content)
 }
@@ -173,7 +183,7 @@ fn fallback(item: &GifResult, colors: Palette) -> El {
 }
 
 /// Scales `source` to fit inside `max` while keeping its aspect ratio.
-fn fit(source_w: u32, source_h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
+pub fn fit(source_w: u32, source_h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     if source_w == 0 || source_h == 0 {
         return (1.0, 1.0);
     }

@@ -3,11 +3,9 @@
 //! Transport is split from parsing (`parse_search_response`) so tests use fixtures and never
 //! hit the network. Error messages must never contain the API key.
 
-use std::path::PathBuf;
-use std::sync::Arc;
-
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
+use std::path::PathBuf;
 
 use crate::library::Kind;
 
@@ -32,8 +30,6 @@ pub struct GifResult {
     pub file: Option<PathBuf>,
     /// The library variant, when `file` is set.
     pub kind: Option<Kind>,
-    /// Fetched thumbnail bytes for a remote result (Rune's native cache cannot fetch URLs).
-    pub thumb_bytes: Option<Arc<[u8]>>,
 }
 
 /// One page of results.
@@ -248,7 +244,6 @@ impl Item {
             copy,
             file: None,
             kind: None,
-            thumb_bytes: None,
         })
     }
 }
