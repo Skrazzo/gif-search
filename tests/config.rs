@@ -90,6 +90,55 @@ fn legacy_column_count_migrates_to_the_matching_default_window_thumbnail_minimum
 }
 
 #[test]
+fn startup_search_preferences_are_seeded_and_invalid_values_are_rejected() {
+    use config::{DEFAULT_DEBOUNCE_MS, DEFAULT_FOCUS_SEARCH_ON_STARTUP};
+
+    let (_dir, path) = config_file("# keep this comment\n");
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(config.debounce_ms, DEFAULT_DEBOUNCE_MS);
+    assert_eq!(
+        config.focus_search_on_startup,
+        DEFAULT_FOCUS_SEARCH_ON_STARTUP
+    );
+    let text = read(&path);
+    assert!(text.contains("# keep this comment"));
+    assert!(text.contains(&format!("debounce_ms = {DEFAULT_DEBOUNCE_MS}")));
+    assert!(text.contains(&format!(
+        "focus_search_on_startup = {DEFAULT_FOCUS_SEARCH_ON_STARTUP}"
+    )));
+
+    for invalid in ["0", "-1", "200.5", "\"1000\""] {
+        fs::write(&path, format!("debounce_ms = {invalid}\n")).unwrap();
+        assert!(
+            matches!(
+                Config::load_with_env(&path, &no_env),
+                Err(ConfigError::InvalidValue { key, .. }) if key == "debounce_ms"
+            ),
+            "{invalid} is rejected"
+        );
+    }
+
+    for invalid in ["1", "\"true\"", "\"yes\""] {
+        fs::write(&path, format!("focus_search_on_startup = {invalid}\n")).unwrap();
+        assert!(
+            matches!(
+                Config::load_with_env(&path, &no_env),
+                Err(ConfigError::InvalidValue { key, .. }) if key == "focus_search_on_startup"
+            ),
+            "{invalid} is rejected"
+        );
+    }
+
+    let (_dir, path) = config_file("debounce_ms = 250\nfocus_search_on_startup = true\n");
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(config.debounce_ms, 250);
+    assert!(config.focus_search_on_startup);
+    // Seeding a missing colour/table must not rewrite the valid custom values.
+    let reloaded = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(reloaded, config);
+}
+
+#[test]
 fn missing_parent_directories_are_created() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gif-search").join("config.toml");

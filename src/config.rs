@@ -17,12 +17,17 @@ pub const DEFAULT_PER_PAGE: u32 = 24;
 pub const MIN_PER_PAGE: u32 = 8;
 pub const MAX_PER_PAGE: u32 = 50;
 
+pub const DEFAULT_DEBOUNCE_MS: u32 = 1000;
+pub const DEFAULT_FOCUS_SEARCH_ON_STARTUP: bool = false;
+
 /// Everything the app reads from `config.toml`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub api_key: Option<String>,
     pub per_page: u32,
     pub grid_min_side: u32,
+    pub focus_search_on_startup: bool,
+    pub debounce_ms: u32,
     /// Optional, never seeded; resolved to a directory by [`crate::library::paths`].
     pub library_path: Option<String>,
     pub colors: Palette,
@@ -35,6 +40,8 @@ impl Default for Config {
             api_key: None,
             per_page: DEFAULT_PER_PAGE,
             grid_min_side: DEFAULT_GRID_MIN_SIDE,
+            focus_search_on_startup: DEFAULT_FOCUS_SEARCH_ON_STARTUP,
+            debounce_ms: DEFAULT_DEBOUNCE_MS,
             library_path: None,
             colors: Palette::default(),
             keybinds: Keybinds::default(),
@@ -158,9 +165,13 @@ pub(crate) fn set_preferences(
     path: &Path,
     grid_min_side: u32,
     library_path: Option<&str>,
+    debounce_ms: u32,
+    focus_search_on_startup: bool,
 ) -> Result<(), ConfigError> {
     update_existing(path, |document| {
         set_value(document, "grid_min_side", i64::from(grid_min_side));
+        set_value(document, "debounce_ms", i64::from(debounce_ms));
+        set_value(document, "focus_search_on_startup", focus_search_on_startup);
         if let Some(folder) = library_path {
             set_value(document, "library_path", folder);
         } else {
@@ -282,6 +293,8 @@ fn default_combos_item(combos: &[&str]) -> Item {
 fn default_document() -> DocumentMut {
     let mut document = DocumentMut::new();
     document["per_page"] = value(DEFAULT_PER_PAGE as i64);
+    document["focus_search_on_startup"] = value(DEFAULT_FOCUS_SEARCH_ON_STARTUP);
+    document["debounce_ms"] = value(i64::from(DEFAULT_DEBOUNCE_MS));
 
     let mut colors = empty_table("\n");
     for (role, hex) in palette::DEFAULTS {
@@ -354,6 +367,28 @@ fn seed(
         }
     }
 
+    if !document.contains_key("focus_search_on_startup") {
+        document["focus_search_on_startup"] = value(DEFAULT_FOCUS_SEARCH_ON_STARTUP);
+        changed = true;
+    } else if document
+        .get("focus_search_on_startup")
+        .and_then(Item::as_bool)
+        .is_none()
+    {
+        return Err(ConfigError::InvalidValue {
+            path: path.to_path_buf(),
+            key: "focus_search_on_startup".to_string(),
+            expected: "a boolean",
+        });
+    }
+
+    if !document.contains_key("debounce_ms") {
+        document["debounce_ms"] = value(i64::from(DEFAULT_DEBOUNCE_MS));
+        changed = true;
+    } else {
+        positive_integer(document.get("debounce_ms"), path, "debounce_ms")?;
+    }
+
     if !document.contains_key("colors") {
         document["colors"] = Item::Table(empty_table("\n"));
         changed = true;
@@ -416,6 +451,17 @@ fn read_config(
 
     let grid_min_side = positive_integer(document.get("grid_min_side"), path, "grid_min_side")?;
 
+    let focus_search_on_startup = document
+        .get("focus_search_on_startup")
+        .and_then(Item::as_bool)
+        .ok_or_else(|| ConfigError::InvalidValue {
+            path: path.to_path_buf(),
+            key: "focus_search_on_startup".to_string(),
+            expected: "a boolean",
+        })?;
+
+    let debounce_ms = positive_integer(document.get("debounce_ms"), path, "debounce_ms")?;
+
     let file_key = match document.get("api_key") {
         None => None,
         Some(item) => Some(
@@ -452,6 +498,8 @@ fn read_config(
         api_key,
         per_page,
         grid_min_side,
+        focus_search_on_startup,
+        debounce_ms,
         library_path,
         colors,
         keybinds,

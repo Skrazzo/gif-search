@@ -120,6 +120,13 @@ pub struct AppState {
     pub request: Option<Request>,
     /// Frames to wait before running `request`, so the loading status paints first.
     pub request_cooldown: u8,
+    /// The filtered library hits shown first for the current search (manifest order);
+    /// remote Klipy results append after them.
+    pub search_library: Vec<GifResult>,
+    /// The query text a debounced search is waiting on, if any.
+    pub debounce_target: Option<String>,
+    /// Wall-clock time (seconds) of the last edit that (re)started the debounce wait.
+    pub debounce_since: f64,
     /// Whether the initial search-box focus still has to be applied.
     pub initial_focus: bool,
     /// `quit` on the home grid asked the window to close.
@@ -195,6 +202,9 @@ impl Default for AppState {
             page: 0,
             request: None,
             request_cooldown: 0,
+            search_library: Vec::new(),
+            debounce_target: None,
+            debounce_since: 0.0,
             initial_focus: true,
             quit_requested: false,
             delete_armed: None,
@@ -361,6 +371,20 @@ fn home_items(library: &Library) -> Vec<GifResult> {
     library
         .entries()
         .iter()
+        .map(|entry| entry_result(library, entry))
+        .collect()
+}
+
+/// The library entries matching `needle` (case-insensitive), most-recent-first.
+fn library_filter(library: Option<&Library>, needle: &str) -> Vec<GifResult> {
+    let Some(library) = library else {
+        return Vec::new();
+    };
+    let needle = needle.to_lowercase();
+    library
+        .entries()
+        .iter()
+        .filter(|entry| entry.title.to_lowercase().contains(&needle))
         .map(|entry| entry_result(library, entry))
         .collect()
 }
@@ -589,7 +613,10 @@ impl AppState {
         self.mode = Mode::Search;
         self.search_query = query.to_string();
         self.generation += 1;
-        self.items.clear();
+        // The grid shows filtered library hits first (manifest order) and Klipy results
+        // append after them.
+        self.search_library = library_filter(self.library.as_ref(), query);
+        self.items = self.search_library.clone();
         self.selected = 0;
         self.scroll_y = 0.0;
         self.page = 0;
@@ -757,7 +784,8 @@ pub fn apply_page(
             state.page = page_number;
             state.has_next = page.has_next;
             if page_number <= 1 {
-                state.items.clear();
+                // Library hits stay first; Klipy results append after them.
+                state.items = state.search_library.clone();
                 state.selected = 0;
             }
             // An id Klipy repeats (within a page or across pages) would give two cells one key.
@@ -768,7 +796,7 @@ pub fn apply_page(
             let page_was_empty = page.items.is_empty();
             state.items.extend(page.items);
 
-            if page_number <= 1 && state.items.is_empty() {
+            if page_number <= 1 && state.items.is_empty() && state.search_library.is_empty() {
                 state.status = Some("No results.".to_string());
                 state.status_until = now + 5.0;
             } else if page_number > 1 && page_was_empty {
@@ -778,7 +806,11 @@ pub fn apply_page(
                 state.status = None;
             }
 
+            // Page 1 hands focus to the grid so h/j/k/l move right away. The search box
+            // claims no focus, or its model would win over this request.
             if page_number <= 1 {
+                state.query.focused = false;
+                tx.scroll_to_instant(grid::viewport_key(state.mode), 0.0, 0.0);
                 if let Some(item) = state.items.first() {
                     tx.focus(grid::cell_key(item), false);
                 } else {
@@ -791,15 +823,23 @@ pub fn apply_page(
             state.status = Some(format!("Search failed: {error}"));
             state.status_until = now + 5.0;
             if page_number <= 1 {
-                tx.focus("search", false);
+                // The grid keeps the library hits; the query stays for editing.
+                state.query.focused = false;
+                focus_grid(state, tx);
             }
             true
         }
     }
 }
 
-/// The selected home item's manifest variant, when it is a cached library item.
+/// The selected home item's manifest variant, when it is a cached library item. Search
+/// results are never library variants, even the library hits a debounced search shows
+/// first: deleting or renaming there would rebuild the grid from the library and destroy
+/// the results, so search mode always refuses.
 fn selected_library_variant(state: &AppState) -> Option<(String, Kind)> {
+    if state.mode == Mode::Search {
+        return None;
+    }
     let items = state.visible_items();
     let item = items.get(state.selected)?;
     let kind = item.kind?;
@@ -1097,6 +1137,8 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         state.settings = Some(settings::Draft {
             grid_min_side: size,
             library_path: TextEdit::new(state.config.library_path.as_deref().unwrap_or_default()),
+            debounce_ms: TextEdit::new(state.config.debounce_ms.to_string()),
+            focus_search_on_startup: state.config.focus_search_on_startup,
             return_to_search: state.query.focused,
             error: None,
         });
@@ -1280,6 +1322,42 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    // Typing pauses `debounce_ms` fire a search with library hits first and Klipy results
+    // after them. No Enter needed; editing restarts the wait and emptying cancels it.
+    // Arming needs the focused box, but the countdown survives defocus: Enter only moves
+    // focus to the grid and the pending search still fires on its timer. An open overlay
+    // (Settings, a modal, the shortcuts panel) pauses everything: nothing arms or fires
+    // behind it, and the pending wait is cancelled.
+    {
+        let trimmed = state.query.text.trim().to_string();
+        let overlay_open = state.settings.is_some()
+            || state.modal.is_some()
+            || state.shortcuts_return_to_search.is_some();
+        let in_scope =
+            !trimmed.is_empty() && matches!(state.mode, Mode::Home | Mode::Search) && !overlay_open;
+        if state.query.focused && in_scope {
+            if state.search_query != trimmed {
+                if state.debounce_target.as_deref() != Some(trimmed.as_str()) {
+                    state.debounce_target = Some(trimmed.clone());
+                    state.debounce_since = now;
+                }
+            } else if state.debounce_target.is_some() {
+                state.debounce_target = None;
+            }
+        } else if !in_scope {
+            state.debounce_target = None;
+        }
+        if let Some(target) = state.debounce_target.clone()
+            && in_scope
+            && state.search_query != target
+            && now - state.debounce_since >= f64::from(state.config.debounce_ms) / 1000.0
+        {
+            state.debounce_target = None;
+            state.start_search(&target);
+            changed = true;
+        }
+    }
+
     if state.request_cooldown > 0 {
         state.request_cooldown -= 1;
     } else if let Some(request) = state.request.take() {
@@ -1330,14 +1408,20 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     if state.initial_focus && matches!(state.mode, Mode::Home | Mode::Search) {
         // Home and a page with results focus the grid, so movement and Enter act on the
         // selection immediately. An empty search page keeps the search box for a retry.
+        // `focus_search_on_startup` keeps the launch focus in the box instead.
         //
         // A field whose model still says focused wins over a `tx.focus` request in the same
         // change, so launch clears that claim first; otherwise the search box keeps focus.
-        state.query.focused = false;
-        match state.items.first() {
-            Some(item) => tx.focus(grid::cell_key(item), false),
-            None if state.mode == Mode::Search => tx.focus("search", false),
-            None => tx.focus("grid", false),
+        if state.mode == Mode::Home && state.config.focus_search_on_startup {
+            state.query.focused = true;
+            tx.focus("search", false);
+        } else {
+            state.query.focused = false;
+            match state.items.first() {
+                Some(item) => tx.focus(grid::cell_key(item), false),
+                None if state.mode == Mode::Search => tx.focus("search", false),
+                None => tx.focus("grid", false),
+            }
         }
         state.initial_focus = false;
         changed = true;
@@ -1443,6 +1527,11 @@ pub(crate) fn save_settings(state: &mut AppState, tx: &mut Tx) {
         draft.error = Some("Enter a positive whole number for thumbnail size.".to_owned());
         return;
     };
+    let Ok(debounce @ 1..) = draft.debounce_ms.text.trim().parse::<u32>() else {
+        draft.error = Some("Enter a positive whole number for the search debounce.".to_owned());
+        return;
+    };
+    let focus_startup = draft.focus_search_on_startup;
     let input = draft.library_path.text.trim();
     let folder = (!input.is_empty()).then_some(input);
     let folder_changed = folder != state.config.library_path.as_deref();
@@ -1453,12 +1542,16 @@ pub(crate) fn save_settings(state: &mut AppState, tx: &mut Tx) {
         draft.error = Some(error.to_string());
         return;
     }
-    if let Err(error) = config::set_preferences(&state.config_path, size, folder) {
+    if let Err(error) =
+        config::set_preferences(&state.config_path, size, folder, debounce, focus_startup)
+    {
         draft.error = Some(error.to_string());
         return;
     }
 
     state.config.grid_min_side = size;
+    state.config.debounce_ms = debounce;
+    state.config.focus_search_on_startup = focus_startup;
     state.config.library_path = folder.map(str::to_owned);
     close_settings(state, tx);
     if folder_changed {
@@ -1595,9 +1688,11 @@ fn home_page(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El 
                 true
             },
         )
-        .on_submit(|state: &mut AppState, _tx: &mut Tx| {
-            let query = state.query.text.clone();
-            state.start_search(&query);
+        .on_submit(|state: &mut AppState, tx: &mut Tx| {
+            // Enter never searches: it leaves the box for the grid, even with an empty
+            // query. A pending debounce still fires on its timer.
+            state.query.focused = false;
+            focus_grid(state, tx);
         });
 
     let empty = if state.mode == Mode::Search {

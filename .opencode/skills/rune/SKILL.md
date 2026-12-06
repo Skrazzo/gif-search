@@ -540,8 +540,9 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   `state.query.set_selection(0, state.query.text.len())`, then `tx.focus("search", true)`.
   Typing over the selection replaces it; a test can assert `(anchor, focus) == (0, len)`.
 - A loading state that must be observable cannot be produced by calling the source inside
-  the Enter handler: Rune runs `poll` again in the same frame. Use a queued request plus a
-  one-frame cooldown that `poll` decrements, then execute; the status paints for a frame.
+  a key handler (Enter no longer searches; typing arms a debounce in `poll` that fires on
+  its timer): use a queued request plus a one-frame cooldown that `poll` decrements, then
+  execute; the status paints for a frame.
 - Pagination trigger: `.on_visible(|s, visible, tx| { if visible { s.request_next_page() } })`
   on the **last** cell only. New pages append new cells, so the new last cell triggers again
   while `has_next` is true.
@@ -559,7 +560,8 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   then reports `cell-<id>` (or `cell-<id>-<ext>` for library variants).
 - `.on_key_preview`/root preview was not enough to beat the row activation; the cell handler is
   the reliable route. Keep the root `col().on_key(on_key)` as the unfocused/fallback path.
-- A focused text field still owns `Enter` (`on_submit`), so search submission is unchanged.
+- A focused text field still owns `Enter` (`on_submit`): here it defocuses to the grid and
+  never searches (a pending debounced search still fires on its timer).
 
 ## Cursors and pointer affordance (verified)
 

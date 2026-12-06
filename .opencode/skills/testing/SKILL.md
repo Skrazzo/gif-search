@@ -600,11 +600,16 @@ One integration test file per area, named after the area (`tests/config.rs`,
 
 - `FakeSource` holds `RefCell<VecDeque<Result<Page, KlipyError>>>` so each request pops the
   next canned response and the recorded `(query, page, per_page)` calls stay inspectable.
-- The loading frame and the result frame are separate: one `frame` after Enter shows
-  `Searching “…”` with zero calls, the next runs the queued request.
-- Focus handoff is asserted with `rt.presented_focus_key()` (`"grid"` after success,
-  `"search"` after failure). The initial focus comes from the app's `poll`, not from an
-  explicit click.
+- Typing arms a debounce (`debounce_ms`, default 1000): no status and no request while the
+  wait runs; `Searching` shows once the request fires, then the page lands. Step frames until
+  the status appears (loading frame) and until the fake records the call (landed page); a
+  `wait_for_calls`-style bounded helper returns the moment the request runs, before a
+  follow-up page can fire, so pagination tests can catch the queued state.
+- Focus handoff is asserted with `rt.presented_focus_key()`: the box keeps focus while
+  loading, then page 1 hands focus to the grid on success and on failure (the failure keeps
+  the query and the library hits). Enter in the box only defocuses to the grid and never
+  searches; a pending debounce still fires on its timer. The initial focus comes from the
+  app's `poll`, not from an explicit click.
 - Pagination tests loop a bounded number of frames, then assert the exact call list; do not
   poll forever.
 - `Loading more gifs…` is visible on the frame where `state.request` holds page 2 and the source

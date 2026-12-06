@@ -64,8 +64,10 @@ macOS.
 - [x] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected.
 - [x] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
+- [x] `focus_search_on_startup` setting (default `false`), seeded into the file. When `true`, launch focuses the search box instead of the grid.
+- [x] `debounce_ms` setting (default `1000`), seeded into the file: how long typing must pause before a Klipy search fires. A missing key is seeded; a non-integer or non-positive value is a startup error modal like any other invalid key.
 - [x] Manual config edits take effect on the next launch.
-- [x] Ctrl+, opens Settings over the active grid or search field, and the footer lists the shortcut. Edit the minimum thumbnail size and library folder there, browse for a folder, or clear the folder field to use the default. Save writes both values to the config. Thumbnail size applies immediately, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
+- [x] Ctrl+, opens Settings over the active grid or search field, and the footer lists the shortcut. Edit the minimum thumbnail size, library folder, search debounce (`debounce_ms`) and startup focus (`focus_search_on_startup`, a checkbox) there, browse for a folder, or clear the folder field to use the default. Save writes all values to the config. Thumbnail size applies immediately, debounce and startup focus apply to the behaviour from then on, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
 - [x] The Settings button `Open config folder` opens the directory containing `config.toml` in the system file manager and leaves the draft open.
 - [x] A missing file is created with every default section filled in.
 - [x] When the file exists, missing keys are filled with their defaults and written back; existing values, unknown top-level keys, and comments are preserved (use `toml_edit`). An unknown action name in `[keybinds]` is an invalid binding.
@@ -123,6 +125,8 @@ Example file:
 ```toml
 api_key = "your-key"   # optional; KLIPY_API_KEY wins
 per_page = 24
+focus_search_on_startup = false
+debounce_ms = 1000
 # grid_min_side = 220    # optional override, see display-based default above
 # library_path = "~/Seafile/Pictures/gifs"   # optional; defaults to ~/.local/state/gif-search
 
@@ -197,28 +201,30 @@ quit = "esc"
 - [x] Still frames are produced from the original file in memory, decoding only the first frame; no thumbnail files are written to the library or elsewhere.
 - [x] A library cell shows the file on disk under its name: a file replaced by a later import under the same name shows its new still, and a missing file is never read.
 - [x] On launch the grid has focus and the search box does not: the first thing the user can do is move the selection with the configured movement bindings. Typing on the grid never enters text.
+- [x] When `focus_search_on_startup` is `true`, launch focuses the search box instead of the grid.
 - [x] The search box is focused only by the `focus_search` binding (default `/`), which also selects its text. Escape then returns focus to the grid.
 - [x] While the search box is focused, typing filters the library live, case-insensitively, against the item's title/description (imported items use their filename stem).
 - [x] While the search box is focused, `delete`, `rename` and `import` do nothing: they act on the grid only.
 - [x] Filtering does not call the API and does not hit the network.
 - [x] Clearing the search box returns to the full library.
-- [x] Pressing Enter in the search box leaves the home screen and starts a Klipy search for the typed text.
+- [x] Typing pauses `debounce_ms` fire a Klipy search automatically: the grid then shows the filtered library hits first (most-recent-first) with the Klipy results appended after them. Editing restarts the wait; emptying the box cancels it and returns to the full library.
+- [x] Pressing Enter in the search box never starts a search: it moves focus to the grid. A pending debounce still fires on its timer. Pressing Enter with an empty query moves focus to the grid without searching.
 - [x] An empty library shows an empty grid with the grid focused (so `quit` still quits and `focus_search` still works) and the footer hints visible.
 - [x] Selection is clamped/reset when the filter changes.
 - [x] When the search box loses focus, the filter it applied stays, and the selection is clamped to the filtered list.
 
 ## Search and pagination
 
-- [x] Enter submits the current query at page 1; a blank query is ignored and stays on the home screen.
+- [x] Typing pauses `debounce_ms` fire the page 1 request; a blank query is ignored and stays on the home screen. No status change happens during the wait; `Searching` shows once the request fires.
 - [x] After page 1 results arrive, focus moves to the grid so the keyboard can navigate results. While loading, the search box keeps focus.
-- [x] If the search fails, focus stays in the search box so the query can be retried.
+- [x] If the search fails, focus still moves to the grid; the footer shows `Search failed: …` while the query stays in the box for editing and the grid keeps the library hits.
 - [x] Stale responses from an earlier query are discarded (generation counter).
 - [x] Network/server errors show `Search failed: …` in the footer.
 - [x] Only one page request is in flight at a time.
 - [x] When the bottom row of results becomes visible, the next page loads automatically if `has_next` is true.
-- [x] A new search replaces the grid; later pages append without clearing it. A result whose id is already shown is skipped, and a later page holding only such repeats ends pagination.
+- [x] A new search shows the filtered library hits first and replaces the remote results; later pages append remote results without clearing the list. A result whose id is already shown is skipped, and a later page holding only such repeats ends pagination.
 - [x] Status shows `Searching “…”…` for page 1 and `Loading more gifs…` afterwards.
-- [x] In search mode, editing the query does not change the grid until Enter is pressed. Emptying the field immediately returns to the home screen.
+- [x] In search mode, editing the query restarts the debounce wait instead of changing the grid. Emptying the field immediately returns to the home screen and cancels a pending search.
 
 ## Results grid
 
@@ -227,6 +233,7 @@ quit = "esc"
 - [x] Every animation (these thumbnails, the selected library cell, import previews) is decoded at the size it is drawn, never larger than its source. One that is large when fully decoded is streamed: only a few frames are held in memory and the rest are decoded as it plays, trading a little CPU for memory.
 - [x] The selected cell's box gets a 2 px `accent` border; a cell pending deletion gets a `danger` border. The caption is outside the border.
 - [x] Movement uses the configured `move_*` bindings (defaults `h`/`j`/`k`/`l` and arrows) and is clamped to the available results.
+- [x] A cell for a Klipy result renders its whole cell (media and caption) at 0.85 opacity; library cells render fully opaque, so the two sources are told apart.
 - [x] The selected cell is kept scrolled into view.
 - [x] Rebuilding the grid preserves the previous scroll offset where possible.
 - [x] Movement keys never hijack typing while a text field has focus.
@@ -340,6 +347,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [x] Unit tests cover config parsing/seeding, colour validation, keybinding parsing, per_page clamping, and manifest behaviour.
 - [x] Klipy parsing is tested against JSON fixtures, including the `md → sm` fallback and skipped incomplete entries. Tests never hit the network.
 - [x] UI behaviour is tested headlessly through Rune's `Runtime` (modal, filter, focus handoff, selection, footer), not by eye alone.
+- [x] Unit tests cover the new config keys (parsing, seeding, invalid values), and headless `Runtime` tests cover debounce ordering (library hits first), Enter/auto defocus, remote-cell opacity and startup focus.
 - [x] Cache/library tests are written alongside the library feature: first-frame WebP encoding, invalid input, independent GIF/WebP entries, copy-once isolation, imported filenames with spaces, undecodable imports.
 - [x] `cargo test` passes without a display server.
 

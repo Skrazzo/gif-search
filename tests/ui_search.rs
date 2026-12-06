@@ -1,4 +1,4 @@
-//! Search submission, focus handoff, failures and pagination. Fake source only.
+//! Debounced search, focus handoff, failures and pagination. Fake source only.
 
 mod common;
 
@@ -87,6 +87,42 @@ fn runtime_with(source: Rc<FakeSource>, query: &str) -> Runtime<AppState> {
     runtime
 }
 
+fn frame(runtime: &mut Runtime<AppState>) {
+    runtime.frame(1.0 / 60.0);
+}
+
+/// Advances until `fake` records one more call (the debounce fired and the request ran),
+/// then settles the landed page. Panics when nothing fires in a bounded wait.
+fn fire_debounce(runtime: &mut Runtime<AppState>, fake: &FakeSource) {
+    wait_for_calls(runtime, fake, fake.calls().len() + 1);
+    for _ in 0..4 {
+        frame(runtime);
+    }
+}
+
+/// Advances until `fake` has recorded `want` calls. Returns as soon as the request runs,
+/// before any follow-up page can fire, so pagination tests can catch the queued state.
+fn wait_for_calls(runtime: &mut Runtime<AppState>, fake: &FakeSource, want: usize) {
+    for _ in 0..240 {
+        frame(runtime);
+        if fake.calls().len() >= want {
+            break;
+        }
+    }
+    assert!(
+        fake.calls().len() >= want,
+        "the debounced search fired within ~4s"
+    );
+}
+
+fn press_enter(runtime: &mut Runtime<AppState>) {
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0 / 60.0);
+}
+
 #[test]
 fn a_launch_query_focuses_the_first_result_so_enter_copies() {
     let source: Rc<dyn GifSource> = Rc::new(FakeSource::new(Vec::new()));
@@ -109,32 +145,39 @@ fn a_launch_query_focuses_the_first_result_so_enter_copies() {
     );
 }
 
-fn press_enter(runtime: &mut Runtime<AppState>) {
-    runtime.key(KeyEvent {
-        key: Key::Enter,
-        mods: Mods::default(),
-    });
-    runtime.frame(1.0 / 60.0);
-}
-
-fn frame(runtime: &mut Runtime<AppState>) {
-    runtime.frame(1.0 / 60.0);
-}
-
 #[test]
-fn enter_shows_searching_then_loads_page_one_and_moves_focus_to_the_grid() {
+fn debounced_typing_shows_searching_then_loads_page_one_and_defocuses() {
     let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
     let mut runtime = runtime_with(fake.clone(), "cats");
 
-    press_enter(&mut runtime);
     assert!(
-        footer_text(&runtime).contains("Searching “cats”…"),
-        "loading status: {}",
+        !footer_text(&runtime).contains("Searching"),
+        "no status while the debounce waits: {}",
         footer_text(&runtime)
     );
+    assert_eq!(runtime.presented_focus_key(), Some("search"));
 
-    frame(&mut runtime);
+    let before = fake.calls().len();
+    let mut saw_searching = false;
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if footer_text(&runtime).contains("Searching “cats”…") {
+            saw_searching = true;
+            assert_eq!(runtime.presented_focus_key(), Some("search"));
+        }
+        if fake.calls().len() > before {
+            break;
+        }
+    }
+    assert!(
+        saw_searching,
+        "the loading status painted before page 1 ran"
+    );
     assert_eq!(fake.calls(), [("cats".to_string(), 1, DEFAULT_PER_PAGE)]);
+
+    for _ in 0..4 {
+        frame(&mut runtime);
+    }
     assert_eq!(runtime.state.items.len(), 1);
     assert_eq!(runtime.state.items[0].id, "a");
     assert_eq!(runtime.state.mode, Mode::Search);
@@ -151,14 +194,292 @@ fn enter_shows_searching_then_loads_page_one_and_moves_focus_to_the_grid() {
 }
 
 #[test]
-fn a_second_search_replaces_the_grid() {
+fn enter_defocuses_to_the_grid_without_searching_and_the_pending_search_still_fires() {
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
+    let mut runtime = runtime_with(fake.clone(), "cats");
+
+    press_enter(&mut runtime);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some("grid"),
+        "Enter leaves the search box for the grid"
+    );
+    assert!(fake.calls().is_empty(), "Enter never searches");
+
+    fire_debounce(&mut runtime, &fake);
+    assert_eq!(fake.calls(), [("cats".to_string(), 1, DEFAULT_PER_PAGE)]);
+    assert_eq!(runtime.state.items.len(), 1);
+    let landed = grid::cell_key(&runtime.state.items[0]);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some(landed.as_str())
+    );
+}
+
+#[test]
+fn enter_with_an_empty_query_defocuses_without_searching() {
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
+    let mut runtime = runtime_with(fake.clone(), "");
+
+    press_enter(&mut runtime);
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(fake.calls().is_empty());
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some("grid"),
+        "focus left the box for the grid"
+    );
+}
+
+#[test]
+fn debounced_search_shows_library_hits_first_in_manifest_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    library
+        .add_bytes(
+            "cat-nap",
+            "cat-nap",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
+        .unwrap();
+    library
+        .add_bytes(
+            "concatenate",
+            "concatenate",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            2,
+            false,
+            b"gif",
+        )
+        .unwrap();
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["remote"], false))]));
+    let source: Rc<dyn GifSource> = fake.clone();
+    let mut state = AppState {
+        query: TextEdit::new("cat"),
+        source,
+        library: Some(library),
+        ..AppState::default()
+    };
+    app::refresh_home(&mut state);
+    app::setup(&mut state, std::sync::Arc::new(|| {}));
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    let combo = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    runtime.key(key_event(&combo));
+    runtime.frame(1.0 / 60.0);
+
+    fire_debounce(&mut runtime, &fake);
+
+    assert_eq!(fake.calls(), [("cat".to_string(), 1, DEFAULT_PER_PAGE)]);
+    let ids: Vec<&str> = runtime
+        .state
+        .items
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    // Manifest order is most-recent-first: `concatenate` was added last.
+    assert_eq!(ids, ["concatenate", "cat-nap", "remote"]);
+    assert!(
+        runtime.state.items[0].file.is_some() && runtime.state.items[2].file.is_none(),
+        "library hits first, remote results after"
+    );
+    let landed = grid::cell_key(&runtime.state.items[0]);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some(landed.as_str()),
+        "results land with the grid focused"
+    );
+}
+
+#[test]
+fn clearing_mid_pending_cancels_and_retyping_waits_the_full_debounce() {
+    let fake = Rc::new(FakeSource::new(vec![
+        Ok(page(&["a"], false)),
+        Ok(page(&["a"], false)),
+    ]));
+    let mut runtime = runtime_with(fake.clone(), "");
+    runtime.key(KeyEvent {
+        key: Key::Text("cats".into()),
+        mods: Mods::default(),
+    });
+    for _ in 0..10 {
+        runtime.frame(1.0 / 60.0);
+    }
+    // Clearing well before the debounce elapses cancels the pending search.
+    runtime.update(|state, _| state.query = TextEdit::new(""));
+    for _ in 0..120 {
+        frame(&mut runtime);
+    }
+    assert!(
+        fake.calls().is_empty(),
+        "clearing mid-pending cancels the search"
+    );
+
+    // Retyping waits the full debounce again instead of firing at once.
+    let focus = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    runtime.key(key_event(&focus));
+    frame(&mut runtime);
+    runtime.key(KeyEvent {
+        key: Key::Text("cats".into()),
+        mods: Mods::default(),
+    });
+    for _ in 0..30 {
+        frame(&mut runtime);
+    }
+    assert!(
+        fake.calls().is_empty(),
+        "half a debounce after retyping, still nothing"
+    );
+    fire_debounce(&mut runtime, &fake);
+    assert_eq!(fake.calls(), [("cats".to_string(), 1, DEFAULT_PER_PAGE)]);
+}
+
+#[test]
+fn the_configured_debounce_controls_the_wait() {
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
+    let mut runtime = runtime_with(fake.clone(), "");
+    runtime.update(|state, _| state.config.debounce_ms = 60);
+    runtime.frame(0.0);
+    runtime.key(KeyEvent {
+        key: Key::Text("cats".into()),
+        mods: Mods::default(),
+    });
+    let mut fired_within_half_a_second = false;
+    for _ in 0..30 {
+        frame(&mut runtime);
+        if !fake.calls().is_empty() {
+            fired_within_half_a_second = true;
+            break;
+        }
+    }
+    assert!(
+        fired_within_half_a_second,
+        "a 60ms debounce fires long before the 1s default would"
+    );
+
+    let slow = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
+    let mut runtime = runtime_with(slow.clone(), "");
+    runtime.update(|state, _| state.config.debounce_ms = 100_000);
+    runtime.frame(0.0);
+    runtime.key(KeyEvent {
+        key: Key::Text("cats".into()),
+        mods: Mods::default(),
+    });
+    for _ in 0..120 {
+        frame(&mut runtime);
+    }
+    assert!(
+        slow.calls().is_empty(),
+        "a huge debounce suppresses the search past two seconds"
+    );
+    assert_eq!(runtime.state.mode, Mode::Home);
+}
+
+#[test]
+fn opening_settings_with_a_pending_search_cancels_it() {
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
+    let mut runtime = runtime_with(fake.clone(), "");
+    runtime.key(KeyEvent {
+        key: Key::Text("cats".into()),
+        mods: Mods::default(),
+    });
+    for _ in 0..10 {
+        runtime.frame(1.0 / 60.0);
+    }
+    // Open Settings before the debounce elapses.
+    runtime.key(KeyEvent {
+        key: Key::Text(",".into()),
+        mods: Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    });
+    for _ in 0..3 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert!(runtime.find("settings-card").is_some(), "settings open");
+    for _ in 0..120 {
+        frame(&mut runtime);
+    }
+    assert!(
+        fake.calls().is_empty(),
+        "nothing fires behind the open Settings modal"
+    );
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(runtime.find("settings-card").is_some());
+}
+
+#[test]
+fn remote_cells_render_at_reduced_opacity_while_library_cells_stay_opaque() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    library
+        .add_bytes(
+            "saved",
+            "Saved",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
+        .unwrap();
+    let mut saved = item("saved");
+    saved.file = Some(dir.path().join("saved.gif"));
+    let mut runtime = search_with_library(dir.path(), vec![saved, item("remote")]);
+    for _ in 0..4 {
+        frame(&mut runtime);
+    }
+
+    let cells: Vec<(String, f32)> = runtime
+        .elements()
+        .into_iter()
+        .filter_map(|element| {
+            let key = element.key?;
+            if key.starts_with("cell-") && !key.ends_with("-image") && !key.contains("spacer") {
+                Some((key, element.opacity))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let opacity = |id: &str| {
+        cells
+            .iter()
+            .find(|(key, _)| key == &format!("cell-{id}"))
+            .map(|(_, opacity)| *opacity)
+            .unwrap_or_else(|| panic!("cell-{id} exists: {cells:?}"))
+    };
+    assert_eq!(opacity("saved"), 1.0, "library cells stay opaque");
+    // The spec pins 0.85: compare the literal, not the production constant, so a
+    // mutated default fails here.
+    assert!(
+        (opacity("remote") - 0.85).abs() < 0.01,
+        "remote cells dim to 0.85: {cells:?}"
+    );
+}
+
+#[test]
+fn a_second_search_replaces_the_grid_and_keeps_library_hits_first() {
     let fake = Rc::new(FakeSource::new(vec![
         Ok(page(&["cat"], false)),
         Ok(page(&["dog"], false)),
     ]));
     let mut runtime = runtime_with(fake.clone(), "cats");
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
     assert_eq!(runtime.state.items[0].id, "cat");
 
     runtime.update(|state, _| state.query = TextEdit::new("dogs"));
@@ -167,8 +488,7 @@ fn a_second_search_replaces_the_grid() {
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
     runtime.frame(1.0 / 60.0);
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
 
     let ids: Vec<&str> = runtime
         .state
@@ -208,19 +528,63 @@ fn a_stale_generation_response_is_dropped() {
 }
 
 #[test]
-fn a_failed_search_reports_in_the_footer_and_keeps_the_search_focus() {
+fn a_failed_search_reports_in_the_footer_and_defocuses_to_the_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    library
+        .add_bytes(
+            "cats-saved",
+            "cats saved",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
+        .unwrap();
     let fake = Rc::new(FakeSource::new(vec![Err(KlipyError::message("boom"))]));
-    let mut runtime = runtime_with(fake, "cats");
+    let source: Rc<dyn GifSource> = fake.clone();
+    let mut state = AppState {
+        query: TextEdit::new("cats"),
+        source,
+        library: Some(library),
+        ..AppState::default()
+    };
+    app::refresh_home(&mut state);
+    app::setup(&mut state, std::sync::Arc::new(|| {}));
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    let combo = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    runtime.key(key_event(&combo));
+    runtime.frame(1.0 / 60.0);
 
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
 
     assert!(
         footer_text(&runtime).contains("Search failed: boom"),
         "got {}",
         footer_text(&runtime)
     );
-    assert_eq!(runtime.presented_focus_key(), Some("search"));
+    let landed = grid::cell_key(&runtime.state.items[0]);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some(landed.as_str()),
+        "failures still hand focus to the grid"
+    );
+    assert_eq!(
+        runtime.state.query.text, "cats",
+        "the query stays for editing"
+    );
+    assert_eq!(
+        runtime.state.items.len(),
+        1,
+        "the grid keeps the library hits"
+    );
+    assert_eq!(runtime.state.items[0].id, "cats-saved");
 }
 
 #[test]
@@ -230,7 +594,8 @@ fn the_visible_bottom_row_loads_exactly_one_more_page() {
         Ok(page(&["b"], false)),
     ]));
     let mut runtime = runtime_with(fake.clone(), "cats");
-    press_enter(&mut runtime);
+    wait_for_calls(&mut runtime, &fake, 1);
+    frame(&mut runtime);
 
     for _ in 0..10 {
         frame(&mut runtime);
@@ -263,7 +628,7 @@ fn the_visible_bottom_row_loads_exactly_one_more_page() {
 fn has_next_false_never_requests_another_page() {
     let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
     let mut runtime = runtime_with(fake.clone(), "cats");
-    press_enter(&mut runtime);
+    wait_for_calls(&mut runtime, &fake, 1);
 
     for _ in 0..20 {
         frame(&mut runtime);
@@ -275,10 +640,9 @@ fn has_next_false_never_requests_another_page() {
 #[test]
 fn an_empty_first_page_shows_no_results() {
     let fake = Rc::new(FakeSource::new(vec![Ok(page(&[], false))]));
-    let mut runtime = runtime_with(fake, "cats");
+    let mut runtime = runtime_with(fake.clone(), "cats");
 
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
 
     assert!(runtime.state.items.is_empty());
     assert!(footer_text(&runtime).contains("No results."));
@@ -291,7 +655,7 @@ fn an_empty_later_page_stops_pagination_and_restores_the_hints() {
         Ok(page(&[], true)),
     ]));
     let mut runtime = runtime_with(fake.clone(), "cats");
-    press_enter(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
 
     for _ in 0..10 {
         frame(&mut runtime);
@@ -324,8 +688,7 @@ fn a_blank_query_and_enter_stays_home_without_a_request() {
 fn emptying_the_field_in_search_mode_returns_home_without_a_request() {
     let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
     let mut runtime = runtime_with(fake.clone(), "cats");
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
     assert_eq!(runtime.state.mode, Mode::Search);
 
     runtime.update(|state, _| state.query = TextEdit::new(""));
@@ -348,13 +711,13 @@ fn a_landed_page_downloads_its_visible_sm_thumbnails_lazily() {
     })]));
     let mut runtime = runtime_with(fake.clone(), "cats");
 
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    // The request firing (not the landing) ends the wait: the landing frame must not
+    // have downloaded anything yet; the visible thumbnail follows on the next tick.
+    wait_for_calls(&mut runtime, &fake, 1);
     assert!(
         fake.downloads.borrow().is_empty(),
-        "landing a page does not download anything eagerly"
+        "landing a page downloads nothing eagerly"
     );
-
     frame(&mut runtime);
     assert_eq!(
         *fake.downloads.borrow(),
@@ -406,8 +769,7 @@ fn clearing_the_query_restores_the_library_grid() {
     let combo = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
     runtime.key(key_event(&combo));
     runtime.frame(1.0 / 60.0);
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
     let ids = |runtime: &Runtime<AppState>| -> Vec<String> {
         runtime
             .state
@@ -446,7 +808,7 @@ fn a_new_search_resets_the_scroll_to_the_top() {
             .unwrap();
     }
     let fake = Rc::new(FakeSource::new(vec![Ok(page(&["remote"], false))]));
-    let source: Rc<dyn GifSource> = fake;
+    let source: Rc<dyn GifSource> = fake.clone();
     let mut state = AppState {
         library: Some(library),
         source,
@@ -483,8 +845,7 @@ fn a_new_search_resets_the_scroll_to_the_top() {
         "the filter matched the whole library, so the offset stayed"
     );
 
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
 
     assert_eq!(runtime.state.mode, Mode::Search);
     assert_eq!(
@@ -694,11 +1055,20 @@ fn the_search_box_keeps_focus_while_page_one_loads() {
     let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
     let mut runtime = runtime_with(fake.clone(), "cats");
 
-    press_enter(&mut runtime);
-
-    assert!(fake.calls().is_empty(), "page 1 has not run yet");
-    assert!(footer_text(&runtime).contains("Searching “cats”…"));
-    assert_eq!(runtime.presented_focus_key(), Some("search"));
+    let mut saw_searching = false;
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if footer_text(&runtime).contains("Searching “cats”…") {
+            saw_searching = true;
+            assert_eq!(runtime.presented_focus_key(), Some("search"));
+            break;
+        }
+    }
+    assert!(saw_searching, "page 1 shows its loading status first");
+    assert!(
+        fake.calls().len() <= 1,
+        "the request runs right after the status paints"
+    );
 }
 
 #[test]
@@ -708,7 +1078,8 @@ fn loading_more_shows_between_the_page_two_request_and_its_arrival() {
         Ok(page(&["b"], false)),
     ]));
     let mut runtime = runtime_with(fake.clone(), "cats");
-    press_enter(&mut runtime);
+    wait_for_calls(&mut runtime, &fake, 1);
+    frame(&mut runtime);
 
     let mut seen = false;
     for _ in 0..10 {
@@ -730,15 +1101,15 @@ fn loading_more_shows_between_the_page_two_request_and_its_arrival() {
 }
 
 #[test]
-fn typing_in_the_search_box_on_results_waits_for_enter() {
+fn typing_in_the_search_box_restarts_the_debounce_instead_of_changing_the_grid() {
     let fake = Rc::new(FakeSource::new(vec![
         Ok(page(&["a", "b"], false)),
         Ok(page(&["c"], false)),
     ]));
     let mut runtime = runtime_with(fake.clone(), "cat");
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
     let results = runtime.state.items.clone();
+    // Back in the box to keep typing: the grid keeps showing the landed results.
     let (x, y) = runtime.find("search").unwrap();
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
@@ -763,8 +1134,7 @@ fn typing_in_the_search_box_on_results_waits_for_enter() {
     assert_eq!(ids(&runtime.state.items), ids(&results));
     assert_eq!(fake.calls().len(), 1, "no request while typing");
 
-    press_enter(&mut runtime);
-    frame(&mut runtime);
+    fire_debounce(&mut runtime, &fake);
     assert_eq!(
         fake.calls().last(),
         Some(&("cats".to_string(), 1, DEFAULT_PER_PAGE))
@@ -778,7 +1148,7 @@ fn repeated_bottom_row_visibility_while_page_two_is_pending_requests_it_once() {
         Ok(page(&["b"], false)),
     ]));
     let mut runtime = runtime_with(fake.clone(), "cats");
-    press_enter(&mut runtime);
+    wait_for_calls(&mut runtime, &fake, 1);
     frame(&mut runtime);
     assert_eq!(fake.calls().len(), 1);
 

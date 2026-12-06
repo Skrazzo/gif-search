@@ -292,6 +292,35 @@ fn a_renamed_item_keeps_its_position_selection_and_the_filter() {
 }
 
 #[test]
+fn rename_is_refused_on_a_library_hit_in_search_results() {
+    let dir = tempfile::tempdir().unwrap();
+    with_files(dir.path(), &["cat.gif"]);
+    let mut runtime = render(start(dir.path()));
+    press(&mut runtime, Action::FocusSearch, 2);
+    runtime.key(KeyEvent {
+        key: Key::Text("cat".into()),
+        mods: Mods::default(),
+    });
+    for _ in 0..90 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert_eq!(runtime.state.mode, Mode::Search, "the search ran");
+    assert!(
+        selected(&runtime).file.is_some(),
+        "the selection is a library hit"
+    );
+
+    press(&mut runtime, Action::Rename, 2);
+
+    assert!(runtime.state.modal.is_none(), "no modal opens");
+    assert_eq!(
+        runtime.state.status.as_deref(),
+        Some(STATUS_RENAME_LIBRARY_ONLY)
+    );
+    assert_eq!(runtime.state.mode, Mode::Search);
+}
+
+#[test]
 fn rename_on_a_search_result_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     with_files(dir.path(), &["cat.gif"]);

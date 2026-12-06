@@ -24,6 +24,8 @@ pub const BOX_PADDING: f32 = 4.0;
 /// The caption line under the box, and the gap between them.
 pub const CAPTION_HEIGHT: f32 = 18.0;
 pub const CAPTION_GAP: f32 = 4.0;
+/// A remote (Klipy) cell renders at this opacity; library cells stay fully opaque.
+pub const REMOTE_OPACITY: f32 = 0.85;
 /// The selection ring's width. It is drawn outside the box, so it never covers the padding.
 pub const RING: f32 = 2.0;
 
@@ -293,6 +295,11 @@ pub fn cell(
         .cursor(Cursor::Pointer)
         .gap(CAPTION_GAP)
         .on_key(crate::app::on_key)
+        .opacity(if item.file.is_none() {
+            REMOTE_OPACITY
+        } else {
+            1.0
+        })
         .child(media_box)
         .child(caption)
 }

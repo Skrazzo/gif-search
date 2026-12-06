@@ -276,22 +276,48 @@ fn typing_filters_the_library_and_clearing_restores_it() {
 }
 
 #[test]
-fn enter_in_the_home_search_box_starts_a_search() {
+fn typing_pauses_fire_a_search_without_enter() {
     let dir = tempfile::tempdir().unwrap();
     let (state, fake) = start(dir.path());
     let mut runtime = render(state);
     press(&mut runtime, Action::FocusSearch, 2);
 
     type_text(&mut runtime, "cats");
-    runtime.key(KeyEvent {
-        key: Key::Enter,
-        mods: Mods::default(),
-    });
-    for _ in 0..3 {
+    for _ in 0..90 {
         runtime.frame(1.0 / 60.0);
     }
 
     assert_eq!(*fake.calls.borrow(), ["cats".to_string()]);
+}
+
+#[test]
+fn enter_in_the_home_search_box_defocuses_without_searching() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, fake) = start(dir.path());
+    let mut runtime = render(state);
+    press(&mut runtime, Action::FocusSearch, 2);
+
+    type_text(&mut runtime, "cat");
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0 / 60.0);
+    assert!(
+        fake.calls.borrow().is_empty(),
+        "Enter never searches, it only leaves the box"
+    );
+    assert_ne!(
+        runtime.presented_focus_key().as_deref(),
+        Some("search"),
+        "Enter defocuses to the grid"
+    );
+
+    // The pending search still fires on its timer.
+    for _ in 0..90 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert_eq!(*fake.calls.borrow(), ["cat".to_string()]);
 }
 
 /// A library directory with `count` distinct GIFs plus `extra` names, all copies of the fixture.

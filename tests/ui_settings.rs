@@ -75,6 +75,92 @@ fn save_applies_size_and_persists_the_folder_selected_in_the_picker() {
 }
 
 #[test]
+fn save_applies_debounce_and_startup_focus_and_rejects_a_bad_debounce() {
+    let (_dir, path) = common::config_file("focus_search_on_startup = false\ndebounce_ms = 1000\n");
+    let mut runtime = common::render(AppState {
+        config: Config::load_with_env(&path, &common::no_env).unwrap(),
+        config_path: path.clone(),
+        ..AppState::default()
+    });
+    open(&mut runtime);
+    assert!(runtime.find("settings-debounce").is_some());
+    assert!(runtime.find("settings-focus-startup").is_some());
+
+    // The checkbox reflects the file: one click toggles `false` to `true`.
+    common::click(&mut runtime, "settings-focus-startup");
+    // The debounce field takes typed text: focus it, select all, replace with 250.
+    common::click(&mut runtime, "settings-debounce");
+    runtime.update(|state, _| {
+        let draft = state.settings.as_mut().unwrap();
+        draft
+            .debounce_ms
+            .set_selection(0, draft.debounce_ms.text.len());
+    });
+    common::advance(&mut runtime, 1);
+    runtime.key(KeyEvent {
+        key: Key::Text("250".into()),
+        mods: Mods::default(),
+    });
+    common::advance(&mut runtime, 2);
+    common::click(&mut runtime, "settings-save");
+
+    assert!(runtime.find("settings-card").is_none());
+    assert_eq!(runtime.state.config.debounce_ms, 250);
+    assert!(runtime.state.config.focus_search_on_startup);
+    let loaded = Config::load_with_env(&path, &common::no_env).unwrap();
+    assert_eq!(loaded.debounce_ms, 250);
+    assert!(loaded.focus_search_on_startup);
+
+    // An invalid debounce keeps the form open with an error and writes nothing.
+    open(&mut runtime);
+    common::click(&mut runtime, "settings-debounce");
+    runtime.update(|state, _| {
+        let draft = state.settings.as_mut().unwrap();
+        draft
+            .debounce_ms
+            .set_selection(0, draft.debounce_ms.text.len());
+    });
+    common::advance(&mut runtime, 1);
+    runtime.key(KeyEvent {
+        key: Key::Text("0".into()),
+        mods: Mods::default(),
+    });
+    common::advance(&mut runtime, 2);
+    let before = std::fs::read_to_string(&path).unwrap();
+    common::click(&mut runtime, "settings-save");
+    assert!(runtime.find("settings-card").is_some());
+    assert!(runtime.find("settings-error").is_some());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(runtime.state.config.debounce_ms, 250);
+}
+
+#[test]
+fn settings_draft_reflects_the_config() {
+    let (_dir, path) = common::config_file("focus_search_on_startup = true\ndebounce_ms = 250\n");
+    let mut runtime = common::render(AppState {
+        config: Config::load_with_env(&path, &common::no_env).unwrap(),
+        config_path: path.clone(),
+        ..AppState::default()
+    });
+    open(&mut runtime);
+
+    let draft = runtime.state.settings.as_ref().unwrap();
+    assert!(
+        draft.focus_search_on_startup,
+        "the checkbox starts checked from the config"
+    );
+    assert_eq!(draft.debounce_ms.text, "250");
+    common::click(&mut runtime, "settings-cancel");
+    assert!(runtime.find("settings-card").is_none());
+    // Cancelling writes nothing.
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("debounce_ms = 250")
+    );
+}
+
+#[test]
 fn open_config_folder_opens_the_config_parent_and_keeps_settings_open() {
     let (_dir, path) = common::config_file("# keep this comment\n");
     let mut runtime = common::render(AppState {

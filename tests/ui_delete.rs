@@ -447,6 +447,40 @@ fn the_cached_only_refusal_lasts_one_and_a_half_seconds() {
 }
 
 #[test]
+fn delete_is_refused_on_a_library_hit_in_search_results() {
+    let dir = tempfile::tempdir().unwrap();
+    variants(dir.path());
+    let mut runtime = render(start(dir.path()));
+    press(&mut runtime, Action::FocusSearch, 2);
+    runtime.key(KeyEvent {
+        key: Key::Text("cat".into()),
+        mods: Mods::default(),
+    });
+    for _ in 0..90 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert_eq!(runtime.state.mode, Mode::Search, "the search ran");
+    assert!(
+        runtime.state.visible_items()[runtime.state.selected]
+            .file
+            .is_some(),
+        "the selection is a library hit"
+    );
+    let before = runtime.state.items.clone();
+
+    press(&mut runtime, Action::Delete, 2);
+
+    assert_eq!(footer_text(&runtime), STATUS_DELETE_CACHED_ONLY);
+    assert!(
+        runtime.state.delete_armed.is_none(),
+        "nothing arms in search mode"
+    );
+    assert_eq!(runtime.state.items, before, "results untouched");
+    assert_eq!(runtime.state.mode, Mode::Search);
+    assert_eq!(library_files(&runtime).len(), 2, "library intact");
+}
+
+#[test]
 fn deleting_after_a_search_and_back_stays_on_home() {
     let dir = tempfile::tempdir().unwrap();
     variants(dir.path());
@@ -456,11 +490,9 @@ fn deleting_after_a_search_and_back_stays_on_home() {
         key: Key::Text("dogs".into()),
         mods: Mods::default(),
     });
-    runtime.key(KeyEvent {
-        key: Key::Enter,
-        mods: Mods::default(),
-    });
-    advance(&mut runtime, 3);
+    for _ in 0..90 {
+        runtime.frame(1.0 / 60.0);
+    }
     assert_eq!(runtime.state.mode, Mode::Search, "the search ran");
     for _ in 0..3 {
         if runtime.state.mode == Mode::Home {

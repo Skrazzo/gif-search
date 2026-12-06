@@ -123,6 +123,45 @@ fn missing_config() -> (TempDir, PathBuf) {
 const OK_TOOLS: &[(&str, bool)] = &[("magick", true), ("wl-copy", true)];
 
 #[test]
+fn startup_focus_follows_the_config() {
+    for (setting, expected) in [("false", "grid"), ("true", "search")] {
+        let (_dir, path) = with_config(&format!(
+            "api_key = \"test-key\"\nfocus_search_on_startup = {setting}\n"
+        ));
+        let (state, _) = start(&path, Command::Home, OK_TOOLS, None);
+        assert_eq!(state.mode, Mode::Home);
+        let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+        runtime.on_key = Some(app::on_key);
+        runtime.poll = Some(app::poll);
+        runtime.frame(0.0);
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(
+            runtime.presented_focus_key().as_deref(),
+            Some(expected),
+            "focus_search_on_startup = {setting}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_launch_search_keeps_the_search_box_focused() {
+    let (_dir, path) = with_config("api_key = \"test-key\"\n");
+    let (state, _) = start(&path, Command::Search("zzz".to_string()), OK_TOOLS, None);
+    assert_eq!(state.mode, Mode::Search);
+    assert!(state.items.is_empty(), "nothing matches");
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    runtime.frame(1.0 / 60.0);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some("search"),
+        "an empty results page keeps the box for a retry"
+    );
+}
+
+#[test]
 fn version_flags_win_before_startup() {
     assert_eq!(cli::parse(["-v"]), Command::Version);
     assert_eq!(cli::parse(["--version"]), Command::Version);
