@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use common::{footer_text, key_event};
 use gif_search::app::{self, AppState, Mode, view};
-use gif_search::config::DEFAULT_GRID_COLUMNS;
+use gif_search::config::DEFAULT_GRID_MIN_SIDE;
 use gif_search::config::DEFAULT_PER_PAGE;
 use gif_search::keybinds::{Action, Combo};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
@@ -462,7 +462,7 @@ fn a_new_search_resets_the_scroll_to_the_top() {
         tx.scroll_to_instant(
             "grid",
             0.0,
-            20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
+            20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
         );
     });
     for _ in 0..4 {
@@ -575,7 +575,7 @@ fn escape_on_klipy_results_returns_to_the_home_library() {
         tx.scroll_to_instant(
             "grid",
             0.0,
-            20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
+            20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
         );
     });
     for _ in 0..4 {

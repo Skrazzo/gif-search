@@ -462,7 +462,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   rt.frame(..)`, then drop them. Dropping before the commit frees the decode and the view shows
   the fallback. `tx.instant()` matters: `presented()` otherwise returns an in-between spring
   rect after the pending placeholder changes size.
-- The decode size follows the window: the view passes `grid::image_side(state.grid_width, state.config.grid_columns)`, so a
+- The decode size follows the window: the view passes `grid::image_side(state.grid_width, state.config.grid_min_side)`, so a
   test's handle shares the view's decode only at the same width (the default `grid_width` equals
   `app::WINDOW_SIZE.0`; the shared `image_side()` is that size). Prove a view
   decode with `Media::decodes()` staying flat across the test's own request.
@@ -676,10 +676,10 @@ skill).
 ## Single-source linter (`tests/no_duplicated_defaults.rs`)
 
 This test scans every `tests/**/*.rs` file, `tests/common/` included, for literals copied from production
-defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `DEFAULT_GRID_COLUMNS`, `palette::DEFAULTS`,
+defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `DEFAULT_GRID_MIN_SIDE`, `palette::DEFAULTS`,
 `keybinds::DEFAULTS`, `footer::hints(&Keybinds::default(), footer::Screen::Home)`, and `app::WINDOW_SIZE`:
 
-- seeded TOML lines (`per_page = …`, `grid_columns = …`, role hexes, binding lines),
+- seeded TOML lines (`per_page = …`, `grid_min_side = …`, role hexes, binding lines),
 - rendered footer hints (`Enter Copy`, `H/J/K/L Move`, …),
 - the window-size pair (`1056.0, 720.0`).
 

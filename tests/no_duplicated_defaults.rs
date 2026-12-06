@@ -11,7 +11,7 @@ use std::path::Path;
 
 use common::{relative_to_manifest, rust_sources};
 use gif_search::app::WINDOW_SIZE;
-use gif_search::config::{DEFAULT_GRID_COLUMNS, DEFAULT_PER_PAGE};
+use gif_search::config::{DEFAULT_GRID_MIN_SIDE, DEFAULT_PER_PAGE};
 use gif_search::keybinds::{self, Keybinds};
 use gif_search::theme::palette;
 use gif_search::ui::footer;
@@ -40,7 +40,7 @@ fn forbidden_defaults() -> Vec<(String, String)> {
         ),
         (
             "the default grid minimum side".to_string(),
-            format!("grid_columns = {DEFAULT_GRID_COLUMNS}"),
+            format!("grid_min_side = {DEFAULT_GRID_MIN_SIDE}"),
         ),
     ];
 

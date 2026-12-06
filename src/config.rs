@@ -11,7 +11,7 @@ use crate::keybinds::{Action, Combo, Keybinds, Platform};
 use crate::theme::Palette;
 use crate::theme::palette;
 
-pub const DEFAULT_GRID_COLUMNS: u32 = 5;
+pub const DEFAULT_GRID_MIN_SIDE: u32 = 198;
 
 pub const DEFAULT_PER_PAGE: u32 = 24;
 pub const MIN_PER_PAGE: u32 = 8;
@@ -22,7 +22,7 @@ pub const MAX_PER_PAGE: u32 = 50;
 pub struct Config {
     pub api_key: Option<String>,
     pub per_page: u32,
-    pub grid_columns: u32,
+    pub grid_min_side: u32,
     /// Optional, never seeded; resolved to a directory by [`crate::library::paths`].
     pub library_path: Option<String>,
     pub colors: Palette,
@@ -34,7 +34,7 @@ impl Default for Config {
         Self {
             api_key: None,
             per_page: DEFAULT_PER_PAGE,
-            grid_columns: DEFAULT_GRID_COLUMNS,
+            grid_min_side: DEFAULT_GRID_MIN_SIDE,
             library_path: None,
             colors: Palette::default(),
             keybinds: Keybinds::default(),
@@ -156,11 +156,11 @@ pub fn set_api_key(path: &Path, api_key: &str) -> Result<(), ConfigError> {
 
 pub(crate) fn set_preferences(
     path: &Path,
-    grid_columns: u32,
+    grid_min_side: u32,
     library_path: Option<&str>,
 ) -> Result<(), ConfigError> {
     update_existing(path, |document| {
-        set_value(document, "grid_columns", i64::from(grid_columns));
+        set_value(document, "grid_min_side", i64::from(grid_min_side));
         if let Some(folder) = library_path {
             set_value(document, "library_path", folder);
         } else {
@@ -274,7 +274,7 @@ fn default_combos_item(combos: &[&str]) -> Item {
 fn default_document() -> DocumentMut {
     let mut document = DocumentMut::new();
     document["per_page"] = value(DEFAULT_PER_PAGE as i64);
-    document["grid_columns"] = value(DEFAULT_GRID_COLUMNS as i64);
+    document["grid_min_side"] = value(DEFAULT_GRID_MIN_SIDE as i64);
 
     let mut colors = empty_table("\n");
     for (role, hex) in palette::DEFAULTS {
@@ -296,24 +296,25 @@ fn default_document() -> DocumentMut {
 fn seed(document: &mut DocumentMut, path: &Path) -> Result<bool, ConfigError> {
     let mut changed = false;
 
-    if !document.contains_key("grid_columns") {
-        if let Some((key, legacy)) = document.as_table_mut().remove_entry("grid_min_side") {
+    if !document.contains_key("grid_min_side") {
+        if let Some((key, legacy)) = document.as_table_mut().remove_entry("grid_columns") {
             use crate::{app::WINDOW_SIZE, ui::grid};
-            let side = positive_integer(Some(&legacy), path, "grid_min_side")?;
-            let columns = ((WINDOW_SIZE.0 - 2.0 * grid::INSET + grid::GUTTER)
-                / (side as f32 + grid::GUTTER)) as i64;
-            let mut columns = Value::from(columns.max(1));
-            *columns.decor_mut() = legacy
+            let columns = positive_integer(Some(&legacy), path, "grid_columns")?;
+            let side = ((WINDOW_SIZE.0 - 2.0 * grid::INSET + grid::GUTTER) / columns as f32
+                - grid::GUTTER) as i64;
+            let mut minimum = Value::from(side.max(1));
+            *minimum.decor_mut() = legacy
                 .as_value()
                 .expect("validated integer")
                 .decor()
                 .clone();
-            let key = toml_edit::Key::new("grid_columns").with_leaf_decor(key.leaf_decor().clone());
+            let key =
+                toml_edit::Key::new("grid_min_side").with_leaf_decor(key.leaf_decor().clone());
             document
                 .as_table_mut()
-                .insert_formatted(&key, Item::Value(columns));
+                .insert_formatted(&key, Item::Value(minimum));
         } else {
-            document["grid_columns"] = value(DEFAULT_GRID_COLUMNS as i64);
+            document["grid_min_side"] = value(DEFAULT_GRID_MIN_SIDE as i64);
         }
         changed = true;
     }
@@ -397,7 +398,7 @@ fn read_config(
             expected: "an integer",
         })? as u32;
 
-    let grid_columns = positive_integer(document.get("grid_columns"), path, "grid_columns")?;
+    let grid_min_side = positive_integer(document.get("grid_min_side"), path, "grid_min_side")?;
 
     let file_key = match document.get("api_key") {
         None => None,
@@ -434,7 +435,7 @@ fn read_config(
     Ok(Config {
         api_key,
         per_page,
-        grid_columns,
+        grid_min_side,
         library_path,
         colors,
         keybinds,

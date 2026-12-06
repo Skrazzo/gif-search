@@ -6,17 +6,22 @@ use crate::theme::{Palette, RADIUS};
 use crate::ui::modal;
 
 pub struct Draft {
-    pub grid_columns: TextEdit,
+    pub grid_min_side: TextEdit,
     pub library_path: TextEdit,
     pub return_to_search: bool,
     pub error: Option<String>,
 }
 
 pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
-    let columns = field(&draft.grid_columns, "settings-columns", "Columns", colors)
-        .autofocus()
-        .on_edit(|state: &mut AppState| &mut state.settings.as_mut().unwrap().grid_columns)
-        .on_submit(crate::app::save_settings);
+    let size = field(
+        &draft.grid_min_side,
+        "settings-thumbnail-size",
+        "Minimum thumbnail size (px)",
+        colors,
+    )
+    .autofocus()
+    .on_edit(|state: &mut AppState| &mut state.settings.as_mut().unwrap().grid_min_side)
+    .on_submit(crate::app::save_settings);
 
     let folder = field(
         &draft.library_path,
@@ -34,8 +39,18 @@ pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
             col()
                 .w_full()
                 .gap(4.0)
-                .child(text("Columns").font(type_::BODY).color(colors.text))
-                .child(columns),
+                .child(
+                    text("Minimum thumbnail size (px)")
+                        .font(type_::BODY)
+                        .color(colors.text),
+                )
+                .child(size)
+                .child(
+                    text("Smaller values fit more thumbnails per row.")
+                        .font(type_::LABEL)
+                        .color(colors.muted)
+                        .wrap(),
+                ),
         )
         .child(
             col()

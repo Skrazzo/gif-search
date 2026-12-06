@@ -347,7 +347,7 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   animated GIFs, so headless snaps may still show the placeholder before the decode worker
   finishes. Size and scale are part of the content key, so the view and a test must pass the
   **same** size and scale to share one decode. This repo exposes one entry point per use:
-  `media.local_image(path, size_pt, scale)` at `grid::image_side(state.grid_width, state.config.grid_columns)` for grid cells
+  `media.local_image(path, size_pt, scale)` at `grid::image_side(state.grid_width, state.config.grid_min_side)` for grid cells
   (home, search and import share one grid, so there is no second size).
 - Paint with `el().size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill)`. Size the element to
   the source aspect ratio yourself (`fit`), then `rt.presented(key)` asserts the real ratio;
@@ -573,12 +573,10 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Shell layout and key routing (verified)
 
-- Grid: `row().w_full().flex_wrap().gap(GUTTER).px(INSET)` with children sized explicitly from
-  the measured width (`grid::side(state.grid_width, state.config.grid_columns)`, square boxes that stretch to fill the row)
-  gives the responsive columns; measure the real content width with
-  `.on_layout(|s: &mut S, [x, y, w, h]| s.grid_width = w)`. There is no viewport size on `Cx`.
-  Flex cannot keep a wrapped child square, so compute the side; the first commit uses the default
-  `grid_width` and the layout callback re-runs the view once.
+- Grid: build explicit rows using the same column count as keyboard navigation. Flex wrapping can
+  put a fractional-width cell on the wrong row. Compute each square from the measured width
+  with `grid::side(state.grid_width, state.config.grid_min_side)`. The first view uses the
+  default `grid_width` until the grid’s `.on_layout` measures the real width.
 - Per-side padding exists: `.px`, `.py`, `.pt`, `.pb`, `.pl` (and `.ml`/`.mr`). A `text_input`
   draws no fill or border of its own; `ElementInfo.inset` (padding + border, `[l, t, r, b]`) is
   where its text starts, so `rect[0] + inset[0]` is the text inset a test can assert.

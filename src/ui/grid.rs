@@ -27,21 +27,21 @@ pub const CAPTION_GAP: f32 = 4.0;
 /// The selection ring's width. It is drawn outside the box, so it never covers the padding.
 pub const RING: f32 = 2.0;
 
-/// The configured number of columns, limited by the space for gutters and cells.
-pub fn columns(width: f32, column_count: u32) -> usize {
-    let capacity = ((width - 2.0 * INSET + GUTTER) / (1.0 + GUTTER)).floor() as usize;
-    (column_count as usize).min(capacity).max(1)
+/// Complete columns of at least `min_side` that fit in a grid `width` wide (its insets
+/// included).
+pub fn columns(width: f32, min_side: u32) -> usize {
+    (((width - 2.0 * INSET + GUTTER) / (min_side.max(1) as f32 + GUTTER)).floor() as usize).max(1)
 }
 
 /// A cell box's side: the row split equally between [`columns`], minus the gutters.
-pub fn side(width: f32, column_count: u32) -> f32 {
-    let columns = columns(width, column_count) as f32;
+pub fn side(width: f32, min_side: u32) -> f32 {
+    let columns = columns(width, min_side) as f32;
     ((width - 2.0 * INSET - (columns - 1.0) * GUTTER) / columns).max(1.0)
 }
 
 /// The square the media is drawn in (and decoded at) inside a box of [`side`].
-pub fn image_side(width: f32, column_count: u32) -> f32 {
-    inner(side(width, column_count))
+pub fn image_side(width: f32, min_side: u32) -> f32 {
+    inner(side(width, min_side))
 }
 
 /// The media square inside a box `side` wide.
@@ -98,24 +98,23 @@ pub fn viewport_key(mode: Mode) -> &'static str {
 pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
     let key = viewport_key(state.mode);
     let items = state.visible_items();
-    let column_count = state.config.grid_columns;
-    let columns = columns(state.grid_width, column_count);
+    let min_side = state.config.grid_min_side;
+    let columns = columns(state.grid_width, min_side);
     let rows = items.len().div_ceil(columns);
     let visible_rows = media::window(
         state.grid_viewport_h,
         state.scroll_y,
         rows,
-        media::row_height(state.grid_width, column_count),
+        media::row_height(state.grid_width, min_side),
     );
-    let side = side(state.grid_width, column_count);
-    let image_side = image_side(state.grid_width, column_count);
+    let side = side(state.grid_width, min_side);
+    let image_side = image_side(state.grid_width, min_side);
 
-    let mut cells = row()
+    let mut cells = col()
         .key(format!("{key}-cells"))
         .role("listbox")
         .label("Gifs")
         .w_full()
-        .flex_wrap()
         .gap(GUTTER)
         .px(INSET)
         .pt(TOP)
@@ -138,58 +137,70 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
         let margin = visible_rows.len();
         let built = visible_rows.start.saturating_sub(margin)..(visible_rows.end + margin);
         let selected_row = state.selected / columns;
-        let row_h = media::row_height(state.grid_width, column_count);
-        let spacer = |rows: usize| el().w_full().h(rows as f32 * row_h - GUTTER);
+        let row_h = media::row_height(state.grid_width, min_side);
+        let spacer = |start, count: usize| {
+            el().key(format!("{key}-spacer-{start}"))
+                .w_full()
+                .h(count as f32 * row_h - GUTTER)
+        };
         let mut skipped = 0;
-        for (index, item) in items.iter().enumerate() {
-            let row_index = index / columns;
+        for (row_index, items_in_row) in items.chunks(columns).enumerate() {
             if !built.contains(&row_index) && row_index != selected_row {
-                if index % columns == 0 {
-                    skipped += 1;
-                }
+                skipped += 1;
                 continue;
             }
             if skipped > 0 {
-                cells = cells.child(spacer(skipped));
+                cells = cells.child(spacer(row_index - skipped, skipped));
                 skipped = 0;
             }
             let on_screen = visible_rows.contains(&row_index);
-            let image = state
-                .media
-                .as_ref()
-                .filter(|_| on_screen)
-                .and_then(|media| media.image(item, image_side, scale, index == state.selected));
-            let pending = on_screen
-                && state
+            let mut cells_in_row = row()
+                .key(format!("{key}-row-{row_index}"))
+                .w_full()
+                .gap(GUTTER);
+            for (offset, item) in items_in_row.iter().enumerate() {
+                let index = row_index * columns + offset;
+                let image = state
                     .media
                     .as_ref()
-                    .is_some_and(|media| media.is_pending(item));
-            let armed = state.delete_armed.as_ref().is_some_and(|arm| {
-                index == state.selected && arm.id == item.id && Some(arm.kind) == item.kind
-            });
-            let border = (index == state.selected || armed).then_some(if armed {
-                colors.danger
-            } else {
-                colors.accent
-            });
-            let mut child = cell(item, side, border, colors, image, pending).on_press(
-                move |state: &mut AppState| {
-                    state.selected = index;
-                    state.delete_armed = None;
-                    state.status = None;
-                },
-            );
-            if index + 1 == items.len() {
-                child = child.on_visible(|state: &mut AppState, visible, _tx: &mut rune::Tx| {
-                    if visible {
-                        state.request_next_page();
-                    }
+                    .filter(|_| on_screen)
+                    .and_then(|media| {
+                        media.image(item, image_side, scale, index == state.selected)
+                    });
+                let pending = on_screen
+                    && state
+                        .media
+                        .as_ref()
+                        .is_some_and(|media| media.is_pending(item));
+                let armed = state.delete_armed.as_ref().is_some_and(|arm| {
+                    index == state.selected && arm.id == item.id && Some(arm.kind) == item.kind
                 });
+                let border = (index == state.selected || armed).then_some(if armed {
+                    colors.danger
+                } else {
+                    colors.accent
+                });
+                let mut child = cell(item, side, border, colors, image, pending).on_press(
+                    move |state: &mut AppState| {
+                        state.selected = index;
+                        state.delete_armed = None;
+                        state.status = None;
+                    },
+                );
+                if index + 1 == items.len() {
+                    child =
+                        child.on_visible(|state: &mut AppState, visible, _tx: &mut rune::Tx| {
+                            if visible {
+                                state.request_next_page();
+                            }
+                        });
+                }
+                cells_in_row = cells_in_row.child(child);
             }
-            cells = cells.child(child);
+            cells = cells.child(cells_in_row);
         }
         if skipped > 0 {
-            cells = cells.child(spacer(skipped));
+            cells = cells.child(spacer(rows - skipped, skipped));
         }
     }
 
@@ -300,24 +311,30 @@ fn loading(item: &GifResult, colors: Palette) -> El {
 mod tests {
     use super::*;
 
-    /// Exhaustive over every half-point width up to 8000.
+    /// Exhaustive over every half-point width up to 8000: the column count is the most complete
+    /// columns of at least the configured minimum that fit, and the cells fill the row exactly.
     #[test]
-    fn cells_fill_the_row_at_every_width() {
-        let column_count = crate::config::DEFAULT_GRID_COLUMNS;
+    fn columns_are_maximal_and_cells_fill_the_row_at_every_width() {
+        let min_side = crate::config::DEFAULT_GRID_MIN_SIDE;
         for half_points in 0..=16_000u32 {
             let width = half_points as f32 / 2.0;
-            let count = columns(width, column_count);
-            assert!((1..=column_count as usize).contains(&count), "{width}");
-            if width >= 2.0 * INSET + 1.0 {
+            let count = columns(width, min_side);
+            let fits = |n: usize| {
+                2.0 * INSET + n as f32 * min_side as f32 + (n - 1) as f32 * GUTTER <= width
+            };
+            assert!(count >= 1, "{width}");
+            assert!(!fits(count + 1), "{width}: {} columns would fit", count + 1);
+            if fits(1) {
+                assert!(fits(count), "{width}: {count} columns do not fit");
                 let filled = 2.0 * INSET
-                    + count as f32 * side(width, column_count)
+                    + count as f32 * side(width, min_side)
                     + (count - 1) as f32 * GUTTER;
                 assert!(
                     (filled - width).abs() < 0.01,
                     "{width}: the row fills {filled}"
                 );
             }
-            assert!(image_side(width, column_count) >= 1.0, "{width}");
+            assert!(image_side(width, min_side) >= 1.0, "{width}");
         }
     }
 

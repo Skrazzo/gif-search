@@ -182,7 +182,7 @@ fn a_wider_window_decodes_the_media_at_the_larger_size_it_draws() {
     for _ in 0..3 {
         runtime.frame(1.0 / 60.0);
     }
-    let drawn = grid::image_side(runtime.state.grid_width, runtime.state.config.grid_columns);
+    let drawn = grid::image_side(runtime.state.grid_width, runtime.state.config.grid_min_side);
     assert!(drawn > image_side(), "the setup grows the cell: {drawn}");
 
     let media = runtime.state.media.as_ref().expect("media");
