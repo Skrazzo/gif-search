@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gif_search::app::{self, AppState, Mode, StartOptions, view};
 use gif_search::cli::{self, Command};
@@ -173,7 +174,7 @@ fn start_wires_the_injected_clipboard_runner_clock_and_copy_once_dir() {
     let env = move |name: &str| (name == "HOME").then(|| home.clone());
     let library = Library::open(dir.path().join("library")).unwrap();
     let clipboard = Rc::new(FakeClipboard::new());
-    let runner: Rc<dyn CommandRunner> = Rc::new(SystemRunner);
+    let runner: Arc<dyn CommandRunner + Send + Sync> = Arc::new(SystemRunner);
     let copy_once = dir.path().join("copy-once");
 
     let state = app::start(StartOptions {
@@ -193,7 +194,7 @@ fn start_wires_the_injected_clipboard_runner_clock_and_copy_once_dir() {
         &state.clipboard,
         &(clipboard as Rc<dyn Clipboard>)
     ));
-    assert!(Rc::ptr_eq(&state.runner, &runner));
+    assert!(Arc::ptr_eq(&state.runner, &runner));
     assert_eq!(state.copy_once_dir, copy_once);
     assert_eq!((state.clock)(), 42, "the injected clock is used");
 }
@@ -260,4 +261,22 @@ fn a_query_on_launch_searches_page_one_with_the_configured_page_size() {
         *fake.calls.borrow(),
         [("cats and dogs".to_string(), 1, DEFAULT_PER_PAGE)]
     );
+}
+
+#[test]
+fn escape_does_not_dismiss_the_api_key_modal() {
+    let (_dir, path) = missing_config();
+    let (state, _fake) = start(&path, Command::Home, OK_TOOLS, None);
+    let mut runtime = render(state);
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    for _ in 0..2 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(runtime.state.mode, Mode::ApiKeyModal);
+    assert!(runtime.find("modal-card").is_some(), "the modal stays up");
 }

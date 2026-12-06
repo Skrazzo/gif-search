@@ -10,7 +10,7 @@ use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifSource, KlipyError, Page};
 use gif_search::library::Library;
 use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
-use gif_search::ui::media;
+use gif_search::ui::{grid, media};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 #[derive(Default)]
@@ -154,6 +154,28 @@ fn the_home_screen_renders_library_entries_most_recent_first() {
             .elements()
             .into_iter()
             .any(|element| element.key.as_deref() == Some("cell-older-webp"))
+    );
+}
+
+#[test]
+fn a_library_cell_shows_the_size_of_its_file_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = dir.path().join("library");
+    fs::create_dir_all(&library_dir).unwrap();
+    let path = library_dir.join("big.gif");
+    fs::copy(fixture("large.gif"), &path).unwrap();
+
+    let (state, _fake) = start(dir.path());
+    let runtime = render(state);
+
+    let size = runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some("size-cell-big-gif"))
+        .and_then(|element| element.text);
+    assert_eq!(
+        size,
+        Some(grid::file_size(fs::metadata(&path).unwrap().len()))
     );
 }
 
@@ -345,7 +367,7 @@ fn a_filter_that_shrinks_the_list_clamps_the_scroll_offset() {
     library_of(dir.path(), 200, &["solo.gif"]);
     let (state, _fake) = start(dir.path());
     let mut runtime = render(state);
-    scroll_to(&mut runtime, 20.0 * media::row_height());
+    scroll_to(&mut runtime, 20.0 * media::row_height(app::WINDOW_SIZE.0));
     assert!(runtime.state.scroll_y > 0.0, "the library scrolled");
 
     press(&mut runtime, Action::FocusSearch);
@@ -371,7 +393,7 @@ fn escape_from_the_search_field_keeps_the_scroll_offset() {
     library_of(dir.path(), 200, &[]);
     let (state, _fake) = start(dir.path());
     let mut runtime = render(state);
-    scroll_to(&mut runtime, 20.0 * media::row_height());
+    scroll_to(&mut runtime, 20.0 * media::row_height(app::WINDOW_SIZE.0));
     let scrolled = runtime.state.scroll_y;
     assert!(scrolled > 0.0);
 
@@ -402,7 +424,7 @@ fn deleting_a_library_item_keeps_the_scroll_offset() {
     let (state, _fake) = start(dir.path());
     let mut runtime = render(state);
     runtime.update(|state, _| state.selected = 40);
-    scroll_to(&mut runtime, 10.0 * media::row_height());
+    scroll_to(&mut runtime, 10.0 * media::row_height(app::WINDOW_SIZE.0));
     let scrolled = runtime.state.scroll_y;
     assert!(scrolled > 0.0);
 

@@ -265,3 +265,42 @@ fn a_long_message_wraps_and_keeps_the_buttons_in_frame() {
         );
     }
 }
+
+#[test]
+fn a_dismissable_modal_closes_on_escape_without_a_secondary_button() {
+    let mut rt = runtime();
+    set_modal(
+        &mut rt,
+        Modal::new("Rename", "New name.").with_input().dismissable(),
+    );
+
+    key(&mut rt, escape());
+
+    assert_eq!(rt.state.secondary, 1, "Escape reports the dismissal");
+    assert!(rt.find("modal-secondary").is_none(), "no second button");
+}
+
+#[test]
+fn the_card_input_and_buttons_share_the_8_radius() {
+    let mut rt = runtime();
+    set_modal(
+        &mut rt,
+        Modal::new("Rename", "New name.")
+            .with_input()
+            .with_secondary("Cancel"),
+    );
+    for key in [
+        "modal-card",
+        "modal-input",
+        "modal-primary",
+        "modal-secondary",
+    ] {
+        let radius = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} shows"))
+            .radius;
+        assert_eq!(radius, 8.0, "{key}");
+    }
+}

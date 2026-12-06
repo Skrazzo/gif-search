@@ -1,8 +1,12 @@
-//! Colour roles used by views. Raw colour values live only in [`palette`].
+//! Colour roles used by views, and the corner radius they share. Raw colour values live only
+//! in [`palette`].
 
 pub mod palette;
 
 use rune::Color;
+
+/// The corner radius of every box: grid cells, buttons, inputs, the modal and the drop zone.
+pub const RADIUS: f32 = 8.0;
 
 /// Every colour the UI paints, resolved from the config file.
 #[derive(Clone, Copy, Debug, PartialEq)]

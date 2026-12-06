@@ -25,16 +25,17 @@ Each action takes one combo string or an array of combo strings.
 | `copy_once` | `"ctrl+enter"` | Copy the selected GIF once. |
 | `copy_image` | `"shift+enter"` | Copy the selected GIF as an image. |
 | `copy_image_once` | `"ctrl+shift+enter"` | Copy the selected GIF as an image once. |
-| `delete` | `"ctrl+d"` | Delete the selected GIF from the library. |
+| `delete` | `"ctrl+d"` | Delete the selected GIF from the library; on the import screen, remove the selected file from the list (one press, nothing on disk). |
+| `rename` | `"ctrl+r"` | Rename the selected library item (its title and file); home screen only. |
 | `import` | `"ctrl+i"` | Import GIFs or pictures into the library. |
 | `focus_search` | `"/"` | Focus the search field from the grid. |
-| `quit` | `"esc"` | Quit when the grid has focus. |
+| `quit` | `"esc"` | Quit when the grid has focus; go back from Klipy results or the import screen. |
 
 Defaults stay `ctrl`-based on every platform. Footer hints are rendered from whatever is
 configured here, translated to the platform's symbols (`⌃⇧↵` on macOS,
 `Ctrl+Shift+Enter` on Linux). The footer shows only the bindings that apply on the current
-screen, each key in brackets: home lists delete and import, Klipy results hide them, and the
-import screen shows only `quit`.
+screen, each key in brackets: home lists delete, rename and import, Klipy results hide them, and the
+import screen shows move, `delete` as "remove" and `quit` as "back".
 
 ## Example
 

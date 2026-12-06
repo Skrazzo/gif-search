@@ -16,13 +16,14 @@ pub enum Action {
     CopyImage,
     CopyImageOnce,
     Delete,
+    Rename,
     Import,
     FocusSearch,
     Quit,
 }
 
 impl Action {
-    pub const ALL: [Action; 12] = [
+    pub const ALL: [Action; 13] = [
         Action::MoveLeft,
         Action::MoveRight,
         Action::MoveUp,
@@ -32,6 +33,7 @@ impl Action {
         Action::CopyImage,
         Action::CopyImageOnce,
         Action::Delete,
+        Action::Rename,
         Action::Import,
         Action::FocusSearch,
         Action::Quit,
@@ -49,6 +51,7 @@ impl Action {
             Action::CopyImage => "copy_image",
             Action::CopyImageOnce => "copy_image_once",
             Action::Delete => "delete",
+            Action::Rename => "rename",
             Action::Import => "import",
             Action::FocusSearch => "focus_search",
             Action::Quit => "quit",
@@ -71,6 +74,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("copy_image", &["shift+enter"]),
     ("copy_image_once", &["ctrl+shift+enter"]),
     ("delete", &["ctrl+d"]),
+    ("rename", &["ctrl+r"]),
     ("import", &["ctrl+i"]),
     ("focus_search", &["/"]),
     ("quit", &["esc"]),

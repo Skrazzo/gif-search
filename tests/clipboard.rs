@@ -1,9 +1,8 @@
 //! Clipboard backends, URI payloads and failure mapping. No real tool is ever executed.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gif_search::clipboard::{Clipboard, ClipboardError, SystemClipboard, uri_list};
@@ -21,20 +20,20 @@ struct Call {
 
 #[derive(Default)]
 struct FakeRunner {
-    calls: RefCell<Vec<Call>>,
-    responses: RefCell<VecDeque<Result<(), CommandError>>>,
+    calls: Mutex<Vec<Call>>,
+    responses: Mutex<VecDeque<Result<(), CommandError>>>,
 }
 
 impl FakeRunner {
     fn with(responses: Vec<Result<(), CommandError>>) -> Self {
         Self {
-            calls: RefCell::new(Vec::new()),
-            responses: RefCell::new(responses.into()),
+            calls: Mutex::new(Vec::new()),
+            responses: Mutex::new(responses.into()),
         }
     }
 
     fn calls(&self) -> Vec<Call> {
-        self.calls.borrow().clone()
+        self.calls.lock().unwrap().clone()
     }
 }
 
@@ -46,16 +45,16 @@ impl CommandRunner for FakeRunner {
         stdin: &[u8],
         _timeout: Duration,
     ) -> Result<(), CommandError> {
-        self.calls.borrow_mut().push(Call {
+        self.calls.lock().unwrap().push(Call {
             program: program.to_string(),
             args: args.to_vec(),
             stdin: stdin.to_vec(),
         });
-        self.responses.borrow_mut().pop_front().unwrap_or(Ok(()))
+        self.responses.lock().unwrap().pop_front().unwrap_or(Ok(()))
     }
 }
 
-fn clipboard(os: Os, session: Session, runner: Rc<FakeRunner>) -> SystemClipboard {
+fn clipboard(os: Os, session: Session, runner: Arc<FakeRunner>) -> SystemClipboard {
     SystemClipboard::new(os, session, runner)
 }
 
@@ -67,7 +66,7 @@ fn path_with_space(dir: &TempDir) -> std::path::PathBuf {
 fn a_path_with_a_space_becomes_one_percent_encoded_file_uri_and_newline() {
     let dir = tempfile::tempdir().unwrap();
     let path = path_with_space(&dir);
-    let runner = Rc::new(FakeRunner::default());
+    let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::Linux, Session::Wayland, runner.clone());
 
     clipboard.copy_file(&path).unwrap();
@@ -84,7 +83,7 @@ fn a_path_with_a_space_becomes_one_percent_encoded_file_uri_and_newline() {
 fn reserved_filename_characters_cannot_inject_arguments_or_a_newline() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bad #?&;$ \" ' \nname.gif");
-    let runner = Rc::new(FakeRunner::default());
+    let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::Linux, Session::Wayland, runner.clone());
 
     clipboard.copy_file(&path).unwrap();
@@ -102,7 +101,7 @@ fn reserved_filename_characters_cannot_inject_arguments_or_a_newline() {
 #[test]
 fn a_wayland_session_uses_wl_copy_with_the_uri_list_type() {
     let dir = tempfile::tempdir().unwrap();
-    let runner = Rc::new(FakeRunner::default());
+    let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::Linux, Session::Wayland, runner.clone());
 
     clipboard.copy_file(&path_with_space(&dir)).unwrap();
@@ -115,7 +114,7 @@ fn a_wayland_session_uses_wl_copy_with_the_uri_list_type() {
 #[test]
 fn an_x11_session_uses_xclip_with_the_uri_list_type() {
     let dir = tempfile::tempdir().unwrap();
-    let runner = Rc::new(FakeRunner::default());
+    let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::Linux, Session::X11, runner.clone());
 
     clipboard.copy_file(&path_with_space(&dir)).unwrap();
@@ -131,7 +130,7 @@ fn an_x11_session_uses_xclip_with_the_uri_list_type() {
 #[test]
 fn an_x11_session_falls_back_to_xsel_when_xclip_is_missing() {
     let dir = tempfile::tempdir().unwrap();
-    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::NotFound {
+    let runner = Arc::new(FakeRunner::with(vec![Err(CommandError::NotFound {
         program: "xclip".to_string(),
     })]));
     let clipboard = clipboard(Os::Linux, Session::X11, runner.clone());
@@ -148,7 +147,7 @@ fn an_x11_session_falls_back_to_xsel_when_xclip_is_missing() {
 fn macos_uses_osascript_with_a_posix_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = path_with_space(&dir);
-    let runner = Rc::new(FakeRunner::default());
+    let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::MacOs, Session::Wayland, runner.clone());
 
     clipboard.copy_file(&path).unwrap();
@@ -167,7 +166,7 @@ fn macos_uses_osascript_with_a_posix_file() {
 #[test]
 fn macos_escapes_quotes_and_backslashes_in_the_path() {
     let path = Path::new("/tmp/a \"quoted\" \\ name.gif");
-    let runner = Rc::new(FakeRunner::default());
+    let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::MacOs, Session::Wayland, runner.clone());
 
     clipboard.copy_file(path).unwrap();
@@ -183,7 +182,7 @@ fn macos_escapes_quotes_and_backslashes_in_the_path() {
 
 #[test]
 fn an_x11_failure_other_than_not_found_does_not_fall_back_to_xsel() {
-    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::Failed {
+    let runner = Arc::new(FakeRunner::with(vec![Err(CommandError::Failed {
         program: "xclip".to_string(),
         status: 1,
         stderr: "cannot open display".to_string(),
@@ -201,7 +200,7 @@ fn an_x11_failure_other_than_not_found_does_not_fall_back_to_xsel() {
 #[test]
 fn a_missing_tool_is_an_error_naming_the_tool() {
     let dir = tempfile::tempdir().unwrap();
-    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::NotFound {
+    let runner = Arc::new(FakeRunner::with(vec![Err(CommandError::NotFound {
         program: "wl-copy".to_string(),
     })]));
     let clipboard = clipboard(Os::Linux, Session::Wayland, runner);
@@ -220,7 +219,7 @@ fn a_missing_tool_is_an_error_naming_the_tool() {
 #[test]
 fn a_non_zero_exit_carries_the_tools_stderr() {
     let dir = tempfile::tempdir().unwrap();
-    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::Failed {
+    let runner = Arc::new(FakeRunner::with(vec![Err(CommandError::Failed {
         program: "wl-copy".to_string(),
         status: 1,
         stderr: "cannot connect to display".to_string(),
@@ -238,7 +237,7 @@ fn a_non_zero_exit_carries_the_tools_stderr() {
 
 #[test]
 fn a_failure_never_panics() {
-    let runner = Rc::new(FakeRunner::with(vec![Err(CommandError::Io {
+    let runner = Arc::new(FakeRunner::with(vec![Err(CommandError::Io {
         program: "wl-copy".to_string(),
         message: "broken pipe".to_string(),
     })]));

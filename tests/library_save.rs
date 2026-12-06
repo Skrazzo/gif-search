@@ -99,6 +99,7 @@ fn result_at(id: &str, url: &str) -> GifResult {
             url: url.to_string(),
             width: 320,
             height: 200,
+            ..Default::default()
         },
         ..GifResult::default()
     }

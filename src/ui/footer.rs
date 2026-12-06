@@ -18,14 +18,6 @@ pub enum Screen {
 /// square brackets so [`view`] can paint it in the accent colour over the muted description.
 pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
     let mut parts = Vec::new();
-
-    if screen == Screen::Import {
-        if let Some(combo) = keybinds.get(Action::Quit).first() {
-            parts.push(format!("[{}] quit", combo.render()));
-        }
-        return parts.join("  ·  ");
-    }
-
     let movement: Vec<String> = [
         Action::MoveLeft,
         Action::MoveDown,
@@ -44,6 +36,17 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
         parts.push(format!("{} move", movement.join(" ")));
     }
 
+    // The import grid's `delete` drops a file from the queue and Escape goes back, so they read
+    // "remove" and "back" there.
+    if screen == Screen::Import {
+        for (action, label) in [(Action::Delete, "remove"), (Action::Quit, "back")] {
+            if let Some(combo) = keybinds.get(action).first() {
+                parts.push(format!("[{}] {label}", combo.render()));
+            }
+        }
+        return parts.join("  ·  ");
+    }
+
     for (action, label) in [
         (Action::Copy, "copy"),
         (Action::CopyOnce, "copy once"),
@@ -56,7 +59,11 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
     }
 
     if screen == Screen::Home {
-        for (action, label) in [(Action::Delete, "delete"), (Action::Import, "import")] {
+        for (action, label) in [
+            (Action::Delete, "delete"),
+            (Action::Rename, "rename"),
+            (Action::Import, "import"),
+        ] {
             if let Some(combo) = keybinds.get(action).first() {
                 parts.push(format!("[{}] {label}", combo.render()));
             }

@@ -106,6 +106,7 @@ macOS.
   | `copy_image` | `"shift+enter"` |
   | `copy_image_once` | `"ctrl+shift+enter"` |
   | `delete` | `"ctrl+d"` |
+  | `rename` | `"ctrl+r"` |
   | `import` | `"ctrl+i"` |
   | `focus_search` | `"/"` |
   | `quit` | `"esc"` |
@@ -140,6 +141,7 @@ copy_once = "ctrl+enter"
 copy_image = "shift+enter"
 copy_image_once = "ctrl+shift+enter"
 delete = "ctrl+d"
+rename = "ctrl+r"
 import = "ctrl+i"
 focus_search = "/"
 quit = "esc"
@@ -157,6 +159,7 @@ quit = "esc"
 - [ ] Send `gif-search/<version>` as the User-Agent.
 - [ ] Parse the nested `data.data` payload; keep only items with `type == "gif"`.
 - [ ] Per result: string id, `title` as description, `sm` GIF (URL + width + height) as the animated thumbnail, `md` GIF as the copy target.
+- [ ] The copy target's file size is kept when the response carries one (`size`, bytes); a result without it is still valid.
 - [ ] Copy-target fallback is `md → sm` only (never `hd`); a result is skipped when it has no usable `sm` or `md` GIF.
 - [ ] Use the response's `has_next` boolean for pagination; do not infer it from result count.
 - [ ] Skip incomplete items instead of failing the whole page.
@@ -165,9 +168,18 @@ quit = "esc"
 
 ## Window, layout, and theme
 
-- [ ] Single window titled `gif-search`, default size 1040×720.
-- [ ] Layout: search box on top, results grid in the middle, footer pinned to the bottom.
-- [ ] The grid is responsive: a cell is 250×190, 8 px inner padding, 6 px gutters, and the window shows as many complete columns as fit with a 250 px minimum cell width. At 1040 px wide that is 4 columns; widening adds columns, narrowing removes them.
+- [ ] Single window titled `gif-search`, default size 1056×720.
+- [ ] Layout: header on top, results grid in the middle, footer pinned to the bottom.
+- [ ] The header is one row: the search box, with a back button to its left in search mode and on the import screen (which shows the title `Import files` in place of the search box). The search box has no fill and no border; a 1 px divider in the `border` colour spans the window under the header.
+- [ ] The back arrow sits on the same text line as the search text or title beside it (shared baseline).
+- [ ] The back button does what Escape does on that screen's grid: it returns to the home screen. It is not shown on the home screen.
+- [ ] The grid starts 8 px below the divider, and its left and right edges line up with the search box text inset (16 px from the window edge).
+- [ ] The grid is responsive: cells are square, 8 px gutters between columns and between rows, 250 px minimum side. The column count is the most complete columns that fit at the minimum, and the cells then stretch equally to fill the row, so widening the window grows every cell until one more column fits. At the default 1056 px width that is 4 columns (2 × 16 + 4 × 250 + 3 × 8).
+- [ ] A cell is a `surface` box with 4 px inner padding holding the media (4 px clear on every side, including when selected: the selection ring is drawn just outside the box), and a caption line under the box, outside it: the name on the left, truncated, and the file size on the right in `muted`.
+- [ ] File size reads `412 KB` below 1 MB and `1.2 MB` from there up (1024-based). Library and import cells read it from the file; a search result shows the size Klipy reported and no size when it reported none.
+- [ ] A visible cell whose media is still on its way shows the text `Loading...` in `muted` in place of the media.
+- [ ] Every corner radius is 8 px: grid cells, buttons, inputs, the modal and the drop zone. The checkbox (3 px on a small box) and the progress bar (a pill) keep their own.
+- [ ] Every grid in the app (home, search, import) uses this same cell and the same movement bindings.
 - [ ] Selecting a cell never changes its size; the grid reflows instead.
 - [ ] The footer has a 1 px top border using the `border` colour and lists the configured
   keybindings for the current screen, each key in brackets in the `accent` colour followed by its
@@ -184,6 +196,7 @@ quit = "esc"
 - [ ] On launch the grid has focus and the search box does not: the first thing the user can do is move the selection with the configured movement bindings. Typing on the grid never enters text.
 - [ ] The search box is focused only by the `focus_search` binding (default `/`), which also selects its text. Escape then returns focus to the grid.
 - [ ] While the search box is focused, typing filters the library live, case-insensitively, against the item's title/description (imported items use their filename stem).
+- [ ] While the search box is focused, `delete`, `rename` and `import` do nothing: they act on the grid only.
 - [ ] Filtering does not call the API and does not hit the network.
 - [ ] Clearing the search box returns to the full library.
 - [ ] Pressing Enter in the search box leaves the home screen and starts a Klipy search for the typed text.
@@ -209,7 +222,7 @@ quit = "esc"
 - [ ] Animated GIF thumbnails, scaled to fit the cell while preserving aspect ratio. (Search results only; library cells follow the rules under Home screen.)
 - [ ] Off-screen cells pause their animation; scrolling resumes them.
 - [ ] Every animation (these thumbnails, the selected library cell, import previews) is decoded at the size it is drawn, never larger than its source. One that is large when fully decoded is streamed: only a few frames are held in memory and the rest are decoded as it plays, trading a little CPU for memory.
-- [ ] The selected cell gets a 2 px `accent` border; a cell pending deletion gets a `danger` border.
+- [ ] The selected cell's box gets a 2 px `accent` border; a cell pending deletion gets a `danger` border. The caption is outside the border.
 - [ ] Movement uses the configured `move_*` bindings (defaults `h`/`j`/`k`/`l` and arrows) and is clamped to the available results.
 - [ ] The selected cell is kept scrolled into view.
 - [ ] Rebuilding the grid preserves the previous scroll offset where possible.
@@ -245,26 +258,36 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [ ] Manifest records recency order plus id, description, thumbnail dimensions, and media type.
 - [ ] Manifest writes are atomic so a crash cannot truncate it.
 - [ ] GIF and WebP variants of the same id are independent entries.
-- [ ] Filenames are sanitised so remote ids cannot escape the library directory; imported basenames (spaces, punctuation) are preserved.
+- [ ] Filenames are sanitised so remote ids cannot escape the library directory; imported basenames (spaces, punctuation) are preserved. Leading dots are dropped, so no name (an import, a rename) becomes a hidden file the scan would ignore.
 - [ ] GIFs over 500 KiB are re-encoded with ImageMagick to 380 px max width, 128 colours, no dither, 5% fuzz, optimised layers. Compression runs on first save only.
 - [ ] Compression falls back to the original bytes when `magick` errors, times out, or produces a larger/empty file.
 - [ ] Library items load as local `file://` URLs, most recent first.
 - [ ] `is_cached` and `delete` operate per media variant; deleting removes the manifest entry too.
-- [ ] On startup the library directory is scanned for media files that are not in the manifest and they are registered (self-healing for files copied in manually); undecodable files are ignored.
+- [ ] On startup the library directory is scanned for media files that are not in the manifest (self-healing for files copied in manually). Entries whose file is gone are dropped, and temp files an earlier run left behind (it quit mid-write) are removed; the running app's own temp files and other dot files are left alone.
+- [ ] Each new file goes through the import pipeline with compression on, the same code the import screen runs, not a second implementation: a GIF over 500 KiB is compressed, PNG/JPEG becomes a first-frame WebP, WebP and small GIFs are registered as they are.
+- [ ] The result replaces the file in the library directory under the same name. A converted PNG/JPEG is replaced by its WebP and then renamed to `<name>.webp` (when that is already taken, `<name>-1.webp`, `<name>-2.webp`, …, so nothing is overwritten). Nothing is duplicated, and a file is only replaced after its new version is fully written.
+- [ ] A conversion interrupted before its rename leaves a WebP under the `.png`/`.jpg` name; the next startup scan renames it to `<name>.webp` like any other, so a restart never yields a duplicate or loses the picture.
+- [ ] The scan runs in the background: the home screen shows the existing library immediately, the footer shows `Optimising N new files…` (the same wording for N = 1), and each file appears at the front when it is done.
+- [ ] New files are taken oldest mtime first (equal mtimes by file name), so they end newest first with the most recently modified at the very front. A file waiting for ImageMagick holds back the newer files behind it; files that need no rewrite are registered at launch when nothing older is waiting.
+- [ ] Other footer messages (copy, delete, search status) take precedence over the optimising count while they show.
+- [ ] An undecodable file is ignored and left untouched. A file not finished when the app closes is picked up by the next startup scan.
 
 ## Import
 
 - [ ] `import` (default Ctrl+I) replaces the grid with an import screen; it does not launch an external terminal file manager.
 - [ ] The screen has a drop zone for files dragged from a file manager; it accepts GIF, WebP,
   PNG, and JPEG. Import is drag-and-drop only.
-- [ ] Selected files show previews before importing.
-- [ ] A "Compress" checkbox is checked by default and applies to GIFs; files at or under 500 KiB are not re-compressed.
-- [ ] An "Import" button starts the import and a progress bar next to it shows per-file progress; without compression it completes almost instantly.
+- [ ] Dropped files show in the shared grid under the controls, each with its preview, file name and size.
+- [ ] The grid has focus: the movement bindings move the selection, and `delete` removes the selected file from the pending list with a single press. Nothing on disk is touched.
+- [ ] Controls sit in one row under the drop zone, in this order: the "Import" button, the "Compress GIFs" checkbox, then the progress bar filling the remaining width.
+- [ ] The "Import" button is filled with the `accent` colour and starts the import.
+- [ ] The "Compress GIFs" checkbox is checked by default and shows a check mark inside the box when checked; it applies to GIFs, and files at or under 500 KiB are not re-compressed.
+- [ ] The progress bar is shown only while files are being imported and shows per-file progress; without compression it completes almost instantly.
 - [ ] Files are copied into the library; the originals are left untouched.
 - [ ] GIFs stay GIFs (compressed when requested); static images are converted to first-frame WebP at native size.
 - [ ] Name collisions get a `-1`, `-2`, … suffix; nothing is overwritten.
 - [ ] Undecodable or unsupported files are skipped and counted; the screen reports how many were skipped.
-- [ ] Cancel/Escape returns to the previous view without importing.
+- [ ] The back button or Escape returns to the previous view without importing.
 - [ ] When the import finishes, the app returns to the home screen with the new items first.
 
 ## Delete
@@ -274,6 +297,16 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [ ] Any other key, or the timeout, cancels the pending delete.
 - [ ] On a search result, deletion is refused with `Can only delete cached items` for 1.5 seconds.
 - [ ] Deleting affects only the selected media variant, not the other GIF/WebP entry.
+
+## Rename
+
+- [ ] `rename` (default Ctrl+R) on a library item opens a modal with a single-line input holding the item's current name, selected, and a "Save" button. It uses the shared modal component.
+- [ ] Enter or "Save" renames; Escape closes the modal and changes nothing.
+- [ ] Renaming changes the title and the file on disk (`<name>.<ext>`, sanitised like any other library filename). An imported item's id follows the new name; a Klipy item keeps its id, so it is still recognised as already saved.
+- [ ] A blank name, or a name another file of the same type already has, keeps the modal open with the reason shown; nothing is overwritten, not even a file that appears on disk during the rename. An unchanged name just closes the modal.
+- [ ] After a rename the home grid refreshes with the item in the same position and still selected; the recency order and any active filter are unchanged.
+- [ ] On a search result, renaming is refused with `Can only rename library items` for 1.5 seconds.
+- [ ] Renaming affects only the selected media variant, not the other GIF/WebP entry.
 
 ## Other interaction
 

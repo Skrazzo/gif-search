@@ -80,6 +80,9 @@ zone (import is drag-and-drop only), leave **Compress GIFs** on to shrink GIFs o
 `Ctrl+D` on a library item arms deletion for two seconds (danger border and a footer hint); press it
 again to delete that one variant. Any other key cancels.
 
+`Ctrl+R` on a library item opens a dialog holding its name: type a new one and press `Enter` (or
+**Save**) to rename the item and its file, or `Esc` to cancel.
+
 On a result (or a library item), `Enter` copies the GIF, `Ctrl+Enter` copies it without saving
 to the library, `Shift+Enter` copies an image of its first frame as lossy WebP, and
 `Ctrl+Shift+Enter` copies that image without saving. A successful copy closes the window.

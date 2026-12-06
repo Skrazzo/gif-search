@@ -38,6 +38,11 @@ impl GifSource for FakeSource {
     }
 }
 
+/// The side the grid draws (and decodes) a cell image at in the default window.
+fn image_side() -> f32 {
+    grid::image_side(app::WINDOW_SIZE.0)
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -109,7 +114,7 @@ fn window_items(state: &AppState) -> Vec<usize> {
         state.grid_viewport_h,
         state.scroll_y,
         rows,
-        media::row_height(),
+        media::row_height(state.grid_width),
     );
     let mut indices: Vec<usize> = visible
         .flat_map(|row| (0..columns).map(move |column| row * columns + column))
@@ -148,7 +153,8 @@ fn a_large_library_decodes_only_the_visible_window() {
 
     let state = &runtime.state;
     let columns = grid::columns(state.grid_width);
-    let rows_below_fold = (state.grid_viewport_h / media::row_height()).ceil() as usize + 1;
+    let rows_below_fold =
+        (state.grid_viewport_h / media::row_height(state.grid_width)).ceil() as usize + 1;
     let window_len = (rows_below_fold * columns).min(state.items.len());
     assert!(
         window_len < state.items.len(),
@@ -173,8 +179,8 @@ fn a_large_library_decodes_only_the_visible_window() {
     for (index, item) in state.items.iter().enumerate() {
         if !window.contains(&index) {
             assert!(
-                runtime.find(&grid::spinner_key(item)).is_none(),
-                "off-screen cell {index} shows no spinner"
+                runtime.find(&grid::loading_key(item)).is_none(),
+                "off-screen cell {index} shows no Loading..."
             );
         }
     }
@@ -193,7 +199,7 @@ fn scrolling_one_row_admits_the_next_row_and_drops_the_first() {
     assert!(runtime.find(&first_key).is_some(), "the first row paints");
 
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, media::row_height());
+        tx.scroll_to_instant("grid", 0.0, media::row_height(app::WINDOW_SIZE.0));
     });
     for _ in 0..4 {
         runtime.frame(1.0 / 60.0);
@@ -233,7 +239,7 @@ fn scrolling_away_and_back_reuses_the_selected_cells_decode() {
 
     // Scroll five rows past the selected cell, then back to the top.
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, 5.0 * media::row_height());
+        tx.scroll_to_instant("grid", 0.0, 5.0 * media::row_height(app::WINDOW_SIZE.0));
     });
     for _ in 0..4 {
         runtime.frame(1.0 / 60.0);
@@ -274,7 +280,7 @@ fn scrolled_away_animations_stop_and_idle_frames_do_not_commit() {
     });
 
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, 5.0 * media::row_height());
+        tx.scroll_to_instant("grid", 0.0, 5.0 * media::row_height(app::WINDOW_SIZE.0));
     });
     for _ in 0..4 {
         runtime.frame(1.0 / 60.0);
@@ -284,7 +290,7 @@ fn scrolled_away_animations_stop_and_idle_frames_do_not_commit() {
         "the animated cell left the window"
     );
 
-    // Let any still reads and their spinners settle, then the clock must go idle.
+    // Let any still reads and their Loading... texts settle, then the clock must go idle.
     let mut idle = false;
     for _ in 0..500 {
         runtime.frame(1.0 / 60.0);
@@ -333,8 +339,8 @@ fn a_failed_thumbnail_keeps_the_title_fallback_and_no_error() {
     runtime.poll = Some(app::poll);
     runtime.frame(0.0);
     assert!(
-        runtime.find(&grid::spinner_key(&item)).is_some(),
-        "a pending thumbnail shows a spinner"
+        runtime.find(&grid::loading_key(&item)).is_some(),
+        "a pending thumbnail shows Loading..."
     );
     for _ in 0..3 {
         runtime.frame(1.0 / 60.0);
@@ -354,8 +360,8 @@ fn a_failed_thumbnail_keeps_the_title_fallback_and_no_error() {
         "the cell falls back to its title"
     );
     assert!(
-        runtime.find(&grid::spinner_key(&item)).is_none(),
-        "a failed thumbnail shows no spinner"
+        runtime.find(&grid::loading_key(&item)).is_none(),
+        "a failed thumbnail shows no Loading..."
     );
     assert!(
         runtime
@@ -434,7 +440,7 @@ fn scrolling_the_search_grid_fetches_the_next_rows_thumbnails() {
     let before = source.downloads.borrow().len();
 
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, media::row_height());
+        tx.scroll_to_instant("grid", 0.0, media::row_height(app::WINDOW_SIZE.0));
     });
     drain_thumbnails(&mut runtime, 60);
 
@@ -520,7 +526,7 @@ fn a_screen_needing_more_than_the_decode_budget_settles() {
     // Two thumbnails of 4096² pixels need 64 MiB each before mips, so together they exceed
     // the budget; the setup checks that below. Thumbnails decode at cell size, so the scale
     // makes the cell 4096 pixels wide.
-    let scale = 4096.0 / grid::IMAGE_POINT_SIZE;
+    let scale = 4096.0 / image_side();
     let source = Rc::new(FakeSource {
         thumbnail: Some(|url| solid_bmp(url, 4096)),
         ..FakeSource::default()
@@ -572,7 +578,7 @@ fn a_screen_needing_more_than_the_decode_budget_settles() {
     let images: Vec<rune::Image> = (runtime.state.items.iter())
         .map(|item| {
             media
-                .image(item, scale, false)
+                .image(item, image_side(), scale, false)
                 .expect("a downloaded thumbnail")
         })
         .collect();
@@ -644,8 +650,8 @@ fn only_the_selected_library_cell_is_requested_as_an_animation() {
     }
     assert!(runtime.find(&image_key).is_some(), "the still decoded");
     assert!(
-        runtime.find(&grid::spinner_key(&still)).is_none(),
-        "a decoded still shows no spinner"
+        runtime.find(&grid::loading_key(&still)).is_none(),
+        "a decoded still shows no Loading..."
     );
 }
 
@@ -684,11 +690,11 @@ fn a_still_library_image_decodes_only_the_first_frame() {
     let media = gif_search::ui::media::Media::new(std::sync::Arc::new(|| {}));
     let item = local_gif(fixture("animated.gif"));
 
-    let still = wait_for(|| media.image(&item, 2.0, false));
+    let still = wait_for(|| media.image(&item, image_side(), 2.0, false));
     still.wait().unwrap();
     assert!(!still.is_animated(), "a still cell holds one frame");
 
-    let animated = wait_for(|| media.image(&item, 2.0, true));
+    let animated = wait_for(|| media.image(&item, image_side(), 2.0, true));
     animated.wait().unwrap();
     assert!(animated.is_animated(), "the selected cell keeps its frames");
 }
@@ -702,11 +708,11 @@ fn a_small_animation_keeps_every_frame_decoded() {
     let media = gif_search::ui::media::Media::new(std::sync::Arc::new(|| {}));
     let item = local_gif(fixture("animated.gif"));
     // A still is frame 0 alone: one frame's mip chain, as Rune counts it.
-    let still = wait_for(|| media.image(&item, 2.0, false));
+    let still = wait_for(|| media.image(&item, image_side(), 2.0, false));
     still.wait().unwrap();
     let frame = still.decoded_bytes();
 
-    let animated = media.local_image(&fixture("animated.gif"), 2.0);
+    let animated = media.local_image(&fixture("animated.gif"), image_side(), 2.0);
     animated.wait().unwrap();
     assert!(animated.is_animated());
     assert_eq!(
@@ -721,7 +727,7 @@ fn a_large_animation_animates_at_cell_size_without_holding_every_frame() {
     // `large.gif`: 24 distinct 600×600 frames, wider than the cell's pixels at scale 2.
     let (frames, source_side) = (24, 600);
     let scale = 2.0;
-    let cell_px = (grid::IMAGE_POINT_SIZE * scale).ceil() as u32;
+    let cell_px = (image_side() * scale).ceil() as u32;
     assert!(source_side > cell_px, "the fixture is larger than the cell");
     let media = gif_search::ui::media::Media::new(std::sync::Arc::new(|| {}));
     let url = "https://example.test/large-sm.gif";
@@ -730,8 +736,14 @@ fn a_large_animation_animates_at_cell_size_without_holding_every_frame() {
     remote.thumb.url = url.to_string();
 
     for (path, image) in [
-        ("local", media.local_image(&fixture("large.gif"), scale)),
-        ("remote", media.image(&remote, scale, false).unwrap()),
+        (
+            "local",
+            media.local_image(&fixture("large.gif"), image_side(), scale),
+        ),
+        (
+            "remote",
+            media.image(&remote, image_side(), scale, false).unwrap(),
+        ),
     ] {
         let [w, h] = image.wait().unwrap();
         // One frame with its mip chain, as Rune counts it.
@@ -784,7 +796,7 @@ fn a_replaced_library_file_shows_its_new_still() {
     let media = gif_search::ui::media::Media::new(std::sync::Arc::new(|| {}));
     let item = local_gif(path.clone());
     assert_eq!(
-        decoded_size(&wait_for(|| media.image(&item, 2.0, false))),
+        decoded_size(&wait_for(|| media.image(&item, image_side(), 2.0, false))),
         [80, 80]
     );
 
@@ -792,7 +804,7 @@ fn a_replaced_library_file_shows_its_new_still() {
     fs::copy(fixture("portrait.gif"), &path).unwrap();
     let replaced = wait_for(|| {
         media
-            .image(&item, 2.0, false)
+            .image(&item, image_side(), 2.0, false)
             .filter(|image| image.wait().is_ok() && image.size() == Some([60, 100]))
     });
     assert_eq!(decoded_size(&replaced), [60, 100]);
@@ -805,13 +817,13 @@ fn an_animated_file_replaced_under_the_same_name_decodes_the_new_bytes() {
     fs::copy(fixture("square.gif"), &path).unwrap();
     let media = gif_search::ui::media::Media::new(std::sync::Arc::new(|| {}));
 
-    let first = media.local_image(&path, 2.0);
+    let first = media.local_image(&path, image_side(), 2.0);
     assert_eq!(first.wait().unwrap(), [80, 80]);
     drop(first);
 
     fs::remove_file(&path).unwrap();
     fs::copy(fixture("portrait.gif"), &path).unwrap();
-    let replaced = media.local_image(&path, 2.0);
+    let replaced = media.local_image(&path, image_side(), 2.0);
 
     assert_eq!(
         replaced.wait().unwrap(),
@@ -821,7 +833,7 @@ fn an_animated_file_replaced_under_the_same_name_decodes_the_new_bytes() {
 }
 
 #[test]
-fn an_unreadable_file_falls_back_without_a_spinner() {
+fn an_unreadable_file_falls_back_without_loading_text() {
     let dir = tempfile::tempdir().unwrap();
     let bad_path = dir.path().join("bad.gif");
     fs::create_dir(&bad_path).unwrap();
@@ -843,18 +855,18 @@ fn an_unreadable_file_falls_back_without_a_spinner() {
     runtime.poll = Some(app::poll);
     runtime.frame(0.0);
 
-    let spinner = grid::spinner_key(&bad);
+    let loading = grid::loading_key(&bad);
     let mut cleared = false;
     for _ in 0..500 {
         runtime.frame(1.0 / 60.0);
-        if runtime.find(&spinner).is_none() {
+        if runtime.find(&loading).is_none() {
             cleared = true;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 
-    assert!(cleared, "a failed read must not keep a spinner");
+    assert!(cleared, "a failed read must not keep Loading...");
     assert!(
         runtime
             .find(&format!("{}-image", grid::cell_key(&bad)))
@@ -871,7 +883,7 @@ fn a_cached_library_file_is_not_pending() {
     let media = gif_search::ui::media::Media::new(std::sync::Arc::new(|| {}));
     let item = local_gif(path);
 
-    let still = wait_for(|| media.image(&item, 2.0, false));
+    let still = wait_for(|| media.image(&item, image_side(), 2.0, false));
     still.wait().unwrap();
 
     assert!(
@@ -887,7 +899,7 @@ fn a_missing_library_file_is_never_read() {
     let item = local_gif(dir.path().join("gone.gif"));
     let mut landed = 0;
     for _ in 0..10 {
-        assert!(media.image(&item, 2.0, false).is_none());
+        assert!(media.image(&item, image_side(), 2.0, false).is_none());
         std::thread::sleep(std::time::Duration::from_millis(5));
         landed += usize::from(media.take_landed());
     }
@@ -903,7 +915,7 @@ fn an_unreadable_library_file_is_read_once_until_it_changes() {
     let item = local_gif(path);
     let mut landed = 0;
     for _ in 0..10 {
-        assert!(media.image(&item, 2.0, false).is_none());
+        assert!(media.image(&item, image_side(), 2.0, false).is_none());
         std::thread::sleep(std::time::Duration::from_millis(20));
         landed += usize::from(media.take_landed());
     }
@@ -925,9 +937,11 @@ fn an_evicted_library_file_is_read_again() {
         })
         .collect();
     for item in &items {
-        wait_for(|| media.image(item, 2.0, false)).wait().unwrap();
+        wait_for(|| media.image(item, image_side(), 2.0, false))
+            .wait()
+            .unwrap();
     }
-    wait_for(|| media.image(&items[0], 2.0, false));
+    wait_for(|| media.image(&items[0], image_side(), 2.0, false));
 }
 
 #[test]
@@ -946,7 +960,7 @@ fn a_finished_decode_makes_poll_report_a_change() {
         .media
         .as_ref()
         .expect("media")
-        .local_image(&path, 2.0);
+        .local_image(&path, image_side(), 2.0);
     image.wait().unwrap();
 
     let mut changed = false;
@@ -957,7 +971,7 @@ fn a_finished_decode_makes_poll_report_a_change() {
 }
 
 #[test]
-fn a_still_cell_swaps_its_spinner_for_the_image_once_decoded() {
+fn a_still_cell_swaps_its_loading_text_for_the_image_once_decoded() {
     // The selected item has no thumbnail, so it never loads or repaints: only the still's own
     // decode landing can re-run the view.
     let selected = GifResult {
@@ -974,9 +988,9 @@ fn a_still_cell_swaps_its_spinner_for_the_image_once_decoded() {
     let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
     runtime.poll = Some(app::poll);
     runtime.frame(0.0);
-    let spinner = grid::spinner_key(&still);
+    let loading = grid::loading_key(&still);
     let image_key = format!("{}-image", grid::cell_key(&still));
-    assert!(runtime.find(&spinner).is_some(), "the still starts pending");
+    assert!(runtime.find(&loading).is_some(), "the still starts pending");
 
     for _ in 0..500 {
         if runtime.find(&image_key).is_some() {
@@ -987,9 +1001,9 @@ fn a_still_cell_swaps_its_spinner_for_the_image_once_decoded() {
     }
     assert!(
         runtime.find(&image_key).is_some(),
-        "the decoded still replaces its spinner without any input"
+        "the decoded still replaces its Loading... without any input"
     );
-    assert!(runtime.find(&spinner).is_none());
+    assert!(runtime.find(&loading).is_none());
 }
 
 #[test]

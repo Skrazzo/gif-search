@@ -1,11 +1,13 @@
 //! App state, startup order and the root view.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, mpsc};
 
 use rune::tok::type_;
-use rune::{Cx, El, TextEdit, Tx, col, el, text_input};
+use rune::{Cx, El, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::cli::{self, Command};
 use crate::clipboard::{Clipboard, EmptyClipboard, SystemClipboard};
@@ -22,7 +24,7 @@ use crate::ui::{footer, grid, import};
 const API_KEY_URL: &str = "https://partner.klipy.com/api-keys";
 
 /// The window size the app opens with; tests use the same source.
-pub const WINDOW_SIZE: (f32, f32) = (1040.0, 720.0);
+pub const WINDOW_SIZE: (f32, f32) = (1056.0, 720.0);
 
 pub const STATUS_COPYING_GIF: &str = "Copying GIF…";
 pub const STATUS_GIF_COPIED: &str = "GIF copied";
@@ -34,14 +36,20 @@ pub const STATUS_IMAGE_FAILED: &str = "Could not create image";
 pub const STATUS_IMPORTING: &str = "Importing";
 /// How long a library item stays armed before the delete presses must start again.
 pub const DELETE_ARM_SECONDS: f64 = 2.0;
-/// How long the "cached items only" refusal stays in the footer.
-pub const DELETE_REFUSED_SECONDS: f64 = 1.5;
+/// How long a refused delete or rename stays in the footer.
+pub const REFUSED_SECONDS: f64 = 1.5;
 /// The second half of the armed footer hint; the binding renders in front of it.
 pub const STATUS_DELETE_ARMED: &str = "again to delete · any other key cancels";
 pub const STATUS_DELETE_CACHED_ONLY: &str = "Can only delete cached items";
 pub const STATUS_DELETE_FAILED: &str = "Could not delete";
+pub const STATUS_RENAME_LIBRARY_ONLY: &str = "Can only rename library items";
 pub const STATUS_IMPORTED: &str = "Imported";
 pub const STATUS_SKIPPED: &str = "skipped";
+
+/// The footer while the startup scan's new files are still being adopted.
+pub fn optimising_status(left: usize) -> String {
+    format!("Optimising {left} new files…")
+}
 
 /// Which screen or blocking state the app is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +93,8 @@ pub struct AppState {
     pub mode: Mode,
     pub items: Vec<GifResult>,
     pub has_next: bool,
+    /// The selected cell of the grid on screen; on the import screen, the queue's selection
+    /// (the results selection waits in `import_return_selected`).
     pub selected: usize,
     pub status: Option<String>,
     /// Wall-clock time (seconds) at which the status message reverts to hints.
@@ -110,6 +120,8 @@ pub struct AppState {
     pub quit_requested: bool,
     /// The variant armed by a first `delete` press, if any.
     pub delete_armed: Option<DeleteArm>,
+    /// The variant the open rename modal renames.
+    pub renaming: Option<(String, Kind)>,
     /// The single media path (decodes visible items, lazily fetches thumbnails); set by
     /// [`setup`] (also usable from headless tests).
     pub media: Option<MediaPath>,
@@ -120,8 +132,8 @@ pub struct AppState {
     pub grid_top: f32,
     /// How far the grid is scrolled vertically, in points.
     pub scroll_y: f32,
-    /// Files queued on the import screen.
-    pub import_files: Vec<PathBuf>,
+    /// Files queued on the import screen, as grid cells (name and size read from the file).
+    pub import_items: Vec<GifResult>,
     /// The "Compress GIFs" checkbox; checked by default.
     pub import_compress: bool,
     /// `(done, total)` while an import runs, for the progress bar.
@@ -130,22 +142,24 @@ pub struct AppState {
     pub import_skipped: u32,
     /// A batch is running; Escape does nothing until it finishes.
     pub import_running: bool,
-    /// The screen Escape returns to (`Home` or `Search`).
+    /// The screen Escape returns to (`Home` or `Search`), and its selection.
     pub import_return: Mode,
-    /// The preview list's scroll offset, viewport height and top edge.
-    pub import_scroll_y: f32,
-    pub import_viewport_h: f32,
-    pub import_top: f32,
+    pub import_return_selected: usize,
     /// The opened library backing the home screen.
     pub library: Option<Library>,
     pub clipboard: Rc<dyn Clipboard>,
-    pub runner: Rc<dyn CommandRunner>,
+    /// `Send + Sync` because the startup optimisation runs it on a background thread.
+    pub runner: Arc<dyn CommandRunner + Send + Sync>,
     /// `<tmp>/gif-search` by default; copy-once must survive the app process.
     pub copy_once_dir: PathBuf,
     /// Wall-clock milliseconds for manifest timestamps; tests inject a fixed clock.
     pub clock: Rc<dyn Fn() -> u64>,
     pub copy_request: Option<CopyRequest>,
     pub copy_cooldown: u8,
+    /// Files the startup scan found that are not adopted yet, oldest first; the footer counts them.
+    pub optimise_queue: VecDeque<PathBuf>,
+    /// The background pipeline run for the queue's first file, while it runs.
+    pub optimise_job: Option<mpsc::Receiver<Result<library::Prepared, library::ImportError>>>,
 }
 
 impl Default for AppState {
@@ -160,7 +174,7 @@ impl Default for AppState {
             selected: 0,
             status: None,
             status_until: 0.0,
-            grid_width: 1040.0,
+            grid_width: WINDOW_SIZE.0,
             generation: 0,
             source: Rc::new(EmptySource),
             modal: None,
@@ -172,26 +186,27 @@ impl Default for AppState {
             initial_focus: true,
             quit_requested: false,
             delete_armed: None,
+            renaming: None,
             media: None,
             grid_viewport_h: 0.0,
             grid_top: 0.0,
             scroll_y: 0.0,
-            import_files: Vec::new(),
+            import_items: Vec::new(),
             import_compress: true,
             import_progress: None,
             import_skipped: 0,
             import_running: false,
             import_return: Mode::Home,
-            import_scroll_y: 0.0,
-            import_viewport_h: 0.0,
-            import_top: 0.0,
+            import_return_selected: 0,
             library: None,
             clipboard: Rc::new(EmptyClipboard),
-            runner: Rc::new(SystemRunner),
+            runner: Arc::new(SystemRunner),
             copy_once_dir: std::env::temp_dir().join("gif-search"),
             clock: Rc::new(now_millis),
             copy_request: None,
             copy_cooldown: 0,
+            optimise_queue: VecDeque::new(),
+            optimise_job: None,
         }
     }
 }
@@ -222,7 +237,7 @@ pub struct StartOptions<'a> {
     /// `None` resolves the configured/default directory; tests pass an opened temp library.
     pub library: Option<Library>,
     pub clipboard: Option<Rc<dyn Clipboard>>,
-    pub runner: Option<Rc<dyn CommandRunner>>,
+    pub runner: Option<Arc<dyn CommandRunner + Send + Sync>>,
     pub copy_once_dir: Option<PathBuf>,
     pub clock: Option<Rc<dyn Fn() -> u64>>,
 }
@@ -232,7 +247,7 @@ pub fn start(options: StartOptions<'_>) -> AppState {
     let injected_source = options.source.is_some();
     let runner = options
         .runner
-        .unwrap_or_else(|| Rc::new(SystemRunner) as Rc<dyn CommandRunner>);
+        .unwrap_or_else(|| Arc::new(SystemRunner) as Arc<dyn CommandRunner + Send + Sync>);
     let clipboard = options.clipboard.unwrap_or_else(|| {
         Rc::new(SystemClipboard::new(
             options.requirements.os,
@@ -307,14 +322,18 @@ pub fn start(options: StartOptions<'_>) -> AppState {
         }
     };
 
-    if let Err(error) = library.scan() {
-        state.mode = Mode::ErrorModal;
-        state.modal = Some(error_modal("Library error", error.to_string()));
-        return state;
+    match library.scan() {
+        Ok(found) => state.optimise_queue = found.into(),
+        Err(error) => {
+            state.mode = Mode::ErrorModal;
+            state.modal = Some(error_modal("Library error", error.to_string()));
+            return state;
+        }
     }
 
     state.items = home_items(&library);
     state.library = Some(library);
+    advance_optimise(&mut state);
     proceed(&mut state, options.command);
     state
 }
@@ -330,21 +349,39 @@ fn home_items(library: &Library) -> Vec<GifResult> {
 fn entry_result(library: &Library, entry: &Entry) -> GifResult {
     let path = library.path_for(entry);
     let url = library.url(entry);
+    let media = Media {
+        url,
+        width: entry.width,
+        height: entry.height,
+        size: std::fs::metadata(&path).ok().map(|meta| meta.len()),
+    };
     GifResult {
         id: entry.id.clone(),
         title: entry.title.clone(),
-        thumb: Media {
-            url: url.clone(),
-            width: entry.width,
-            height: entry.height,
-        },
-        copy: Media {
-            url,
-            width: entry.width,
-            height: entry.height,
-        },
+        thumb: media.clone(),
+        copy: media,
         file: Some(path),
         kind: Some(entry.kind),
+    }
+}
+
+/// A dropped file as an import grid cell: named by its file name, sized from the file. The path is
+/// the id, so two files of one name from different folders keep distinct cells.
+fn import_item(path: &Path) -> GifResult {
+    let media = Media {
+        size: fs::metadata(path).ok().map(|meta| meta.len()),
+        ..Media::default()
+    };
+    GifResult {
+        id: path.display().to_string(),
+        title: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string()),
+        thumb: media.clone(),
+        copy: media,
+        file: Some(path.to_path_buf()),
+        kind: None,
     }
 }
 
@@ -409,9 +446,12 @@ fn proceed(state: &mut AppState, command: Command) {
 }
 
 impl AppState {
-    /// The items currently shown: the whole list in search mode, the title-filtered library
-    /// at home. Case-insensitive.
+    /// The items currently shown: the whole list in search mode, the import queue on the import
+    /// screen, the title-filtered library at home. Case-insensitive.
     pub fn visible_items(&self) -> Vec<&GifResult> {
+        if self.mode == Mode::Import {
+            return self.import_items.iter().collect();
+        }
         if self.mode != Mode::Home || self.query.text.trim().is_empty() {
             return self.items.iter().collect();
         }
@@ -452,13 +492,14 @@ impl AppState {
             return;
         }
         self.import_return = self.mode;
+        self.import_return_selected = self.selected;
+        self.selected = 0;
         self.mode = Mode::Import;
-        self.import_files.clear();
+        self.import_items.clear();
         self.import_compress = true;
         self.import_progress = None;
         self.import_skipped = 0;
         self.import_running = false;
-        self.import_scroll_y = 0.0;
         self.status = None;
     }
 
@@ -468,8 +509,13 @@ impl AppState {
             return;
         }
         for path in paths {
-            if import::is_supported(path) && !self.import_files.contains(path) {
-                self.import_files.push(path.clone());
+            if import::is_supported(path)
+                && !self
+                    .import_items
+                    .iter()
+                    .any(|item| item.file.as_ref() == Some(path))
+            {
+                self.import_items.push(import_item(path));
             }
         }
     }
@@ -478,16 +524,17 @@ impl AppState {
     pub fn leave_import(&mut self) {
         if self.mode == Mode::Import {
             self.mode = self.import_return;
+            self.selected = self.import_return_selected;
             self.status = None;
         }
     }
 
     /// Starts the queued batch: one file per `poll` tick, so the progress bar paints.
     pub fn start_import(&mut self) {
-        if self.import_running || self.import_files.is_empty() {
+        if self.import_running || self.import_items.is_empty() {
             return;
         }
-        let total = self.import_files.len() as u32;
+        let total = self.import_items.len() as u32;
         self.import_running = true;
         self.import_skipped = 0;
         self.import_progress = Some((0, total));
@@ -519,9 +566,10 @@ impl AppState {
         self.request_cooldown = 1;
     }
 
-    /// Queues the next page when the bottom row becomes visible.
+    /// Queues the next page when the bottom row of search results becomes visible.
     pub fn request_next_page(&mut self) {
-        if !self.has_next
+        if self.mode != Mode::Search
+            || !self.has_next
             || self.request.is_some()
             || self.search_query.is_empty()
             || self.items.is_empty()
@@ -805,9 +853,7 @@ fn selected_library_variant(state: &AppState) -> Option<(String, Kind)> {
 fn handle_delete(state: &mut AppState, now: f64) -> bool {
     let Some((id, kind)) = selected_library_variant(state) else {
         state.delete_armed = None;
-        state.status = Some(STATUS_DELETE_CACHED_ONLY.to_string());
-        state.status_until = now + DELETE_REFUSED_SECONDS;
-        return true;
+        return refuse(state, STATUS_DELETE_CACHED_ONLY, now);
     };
 
     let armed = state.delete_armed.clone();
@@ -850,6 +896,56 @@ fn handle_delete(state: &mut AppState, now: f64) -> bool {
     true
 }
 
+/// Shows why an action does not apply to the selection for [`REFUSED_SECONDS`].
+fn refuse(state: &mut AppState, message: &str, now: f64) -> bool {
+    state.status = Some(message.to_string());
+    state.status_until = now + REFUSED_SECONDS;
+    true
+}
+
+/// Opens the rename modal on the selected library variant, its name in the input and selected.
+/// Search results are refused.
+fn open_rename(state: &mut AppState, now: f64) -> bool {
+    let Some((id, kind)) = selected_library_variant(state) else {
+        return refuse(state, STATUS_RENAME_LIBRARY_ONLY, now);
+    };
+    let title = state.visible_items()[state.selected].title.clone();
+    let mut edit = TextEdit::new(title.clone());
+    edit.set_selection(0, title.len());
+    let mut modal = Modal::new("Rename", "Enter a new name.")
+        .with_primary("Save")
+        .dismissable();
+    modal.input = Some(modal::ModalInput { edit });
+    state.modal = Some(modal);
+    state.renaming = Some((id, kind));
+    true
+}
+
+/// Renames the variant behind the open modal. A refusal or failure keeps the modal open with
+/// the reason as its message; success refreshes home with the selection on the same index.
+fn submit_rename(state: &mut AppState, name: &str, tx: &mut Tx) {
+    let (Some((id, kind)), Some(library)) = (state.renaming.clone(), state.library.as_mut()) else {
+        return;
+    };
+    match library.rename(&id, kind, name) {
+        Ok(_) => {
+            refresh_home(state);
+            close_rename(state, tx);
+        }
+        Err(error) => {
+            if let Some(modal) = state.modal.as_mut() {
+                modal.message = error.to_string();
+            }
+        }
+    }
+}
+
+fn close_rename(state: &mut AppState, tx: &mut Tx) {
+    state.modal = None;
+    state.renaming = None;
+    focus_grid(state, tx);
+}
+
 fn importing_status(done: u32, total: u32) -> String {
     format!("{STATUS_IMPORTING} {done} / {total}…")
 }
@@ -866,7 +962,9 @@ fn advance_import(state: &mut AppState, now: f64) -> bool {
         return true;
     }
 
-    let path = state.import_files[done as usize].clone();
+    let Some(path) = state.import_items[done as usize].file.clone() else {
+        return false;
+    };
     let added_at = (state.clock)();
     let compress = state.import_compress;
     let runner = state.runner.clone();
@@ -890,7 +988,7 @@ fn finish_import(state: &mut AppState, now: f64, total: u32) {
     state.import_running = false;
     state.import_progress = None;
     state.mode = Mode::Home;
-    state.import_files.clear();
+    state.import_items.clear();
     state.import_return = Mode::Home;
     state.selected = 0;
     state.scroll_y = 0.0;
@@ -904,6 +1002,75 @@ fn finish_import(state: &mut AppState, now: f64, total: u32) {
         format!("{STATUS_IMPORTED} {imported}")
     });
     state.status_until = now + 5.0;
+}
+
+/// Adopts the startup scan's new files in queue order (oldest first, so the newest ends at the
+/// front). A file the pipeline must rewrite runs [`library::prepare_file`] on a background
+/// thread that wakes the app when done; the files behind it wait, so the order holds. Only
+/// `adopt`, here on the UI thread, touches the manifest. A file that fails is left untouched
+/// and leaves the queue, so it is not retried before the next startup.
+fn advance_optimise(state: &mut AppState) -> bool {
+    let mut changed = false;
+    while let Some(path) = state.optimise_queue.front().cloned() {
+        let result = match &state.optimise_job {
+            Some(job) => match job.try_recv() {
+                Ok(result) => result.map(Some),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => Err(library::ImportError::Unsupported),
+            },
+            None if library::needs_rewrite(&path) => {
+                // `setup` provides the waker; until then (and in tests without it) the job waits.
+                let (Some(library), Some(waker)) = (
+                    state.library.as_ref(),
+                    state.media.as_ref().map(MediaPath::waker),
+                ) else {
+                    break;
+                };
+                let (sender, receiver) = mpsc::channel();
+                let dir = library.dir().to_path_buf();
+                let runner = state.runner.clone();
+                std::thread::spawn(move || {
+                    let _ = sender.send(library::prepare_file(&dir, runner.as_ref(), &path, true));
+                    waker();
+                });
+                state.optimise_job = Some(receiver);
+                break;
+            }
+            None => Ok(None),
+        };
+        state.optimise_job = None;
+        state.optimise_queue.pop_front();
+        changed = true;
+        if let (Ok(prepared), Some(library)) = (result, state.library.as_mut()) {
+            let _ = library.adopt(&path, prepared);
+        }
+    }
+
+    // Search results stay on screen; going home refreshes them anyway.
+    if changed && state.mode != Mode::Search {
+        // `items` still holds the old list here, so this is the item the user had selected.
+        let selected = state
+            .visible_items()
+            .get(state.selected)
+            .map(|item| (item.id.clone(), item.kind));
+        refresh_home(state);
+        if state.mode == Mode::Home
+            && let Some(index) = state
+                .visible_items()
+                .iter()
+                .position(|item| Some((item.id.clone(), item.kind)) == selected)
+        {
+            state.selected = index;
+        }
+    }
+    changed
+}
+
+/// The footer's status: a transient message first, then the startup optimisation's progress.
+fn footer_status(state: &AppState) -> Option<String> {
+    state.status.clone().or_else(|| {
+        (!state.optimise_queue.is_empty()).then(|| optimising_status(state.optimise_queue.len()))
+    })
 }
 
 /// Restores the home library and clears all search state. Used when the app leaves search mode,
@@ -926,19 +1093,22 @@ fn return_home(state: &mut AppState) {
 fn focus_grid(state: &AppState, tx: &mut Tx) {
     match state.visible_items().get(state.selected) {
         Some(item) => tx.focus(grid::cell_key(item), false),
-        None => tx.focus("grid", false),
+        None => tx.focus(grid::viewport_key(state.mode), false),
     }
 }
 
-/// Movement keys, checked against the configured bindings. Root `on_key` is skipped while a
-/// text field has focus, so typing never moves the selection.
+/// Grid keys, checked against the configured bindings. A focused text field keeps plain keys
+/// and Enter, so typing never moves the selection; Ctrl chords it does not edit with reach here.
 pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(state.mode, Mode::ApiKeyModal | Mode::ErrorModal) {
+    // The rename modal sits over home; its keys belong to it, never to the grid.
+    if state.modal.is_some() || matches!(state.mode, Mode::ApiKeyModal | Mode::ErrorModal) {
         return false;
     }
 
-    // The import screen replaces the grid: Escape cancels and returns to the previous view,
-    // except mid-batch, where it does nothing. Grid movement/copy keys stay inactive.
+    // The import screen's grid holds the queue: Escape cancels and returns to the previous
+    // view, `delete` drops the selected file from the queue in one press (nothing on disk is
+    // touched; `poll` clamps the selection), and movement moves the selection. Mid-batch,
+    // Escape and `delete` do nothing.
     if state.mode == Mode::Import {
         if matches!(event.key, rune::Key::Escape) {
             if !state.import_running {
@@ -946,17 +1116,17 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
             }
             return true;
         }
-        return false;
+        if bound(state, event, Action::Delete) {
+            if !state.import_running && state.selected < state.import_items.len() {
+                state.import_items.remove(state.selected);
+            }
+            return true;
+        }
+        return move_selection(state, event, tx);
     }
 
     // Any key but delete ends a pending delete before it does anything else.
-    let delete_pressed = state
-        .config
-        .keybinds
-        .get(Action::Delete)
-        .iter()
-        .any(|combo| combo.matches(event));
-    if state.delete_armed.is_some() && !delete_pressed {
+    if state.delete_armed.is_some() && !bound(state, event, Action::Delete) {
         state.delete_armed = None;
         state.status = None;
         state.status_until = 0.0;
@@ -974,20 +1144,28 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         return true;
     }
 
-    let keybinds = &state.config.keybinds;
-    let bound = |action: Action| {
-        keybinds
-            .get(action)
-            .iter()
-            .any(|combo| combo.matches(event))
-    };
+    let bound = |action: Action| bound(state, event, action);
+
+    // Chords a focused search field passes on must not act on the grid behind it.
+    if state.query.focused
+        && [Action::Delete, Action::Rename, Action::Import]
+            .into_iter()
+            .any(bound)
+    {
+        return false;
+    }
 
     if bound(Action::Delete) {
         return handle_delete(state, tx.clock());
     }
 
+    if bound(Action::Rename) {
+        return open_rename(state, tx.clock());
+    }
+
     if bound(Action::Import) {
         state.open_import();
+        focus_grid(state, tx);
         return true;
     }
 
@@ -1014,6 +1192,23 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         return true;
     }
 
+    move_selection(state, event, tx)
+}
+
+/// Whether `event` matches one of `action`'s configured combos.
+fn bound(state: &AppState, event: &rune::KeyEvent, action: Action) -> bool {
+    state
+        .config
+        .keybinds
+        .get(action)
+        .iter()
+        .any(|combo| combo.matches(event))
+}
+
+/// The configured movement bindings on whichever grid is shown: the selection moves, clamped to
+/// the list, and stays scrolled into view.
+fn move_selection(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let bound = |action: Action| bound(state, event, action);
     let count = state.visible_items().len();
     let columns = grid::columns(state.grid_width);
 
@@ -1091,6 +1286,8 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed |= advance_import(state, now);
     }
 
+    changed |= advance_optimise(state);
+
     // The visible grid asked for one remote thumbnail; fetch it now (never in `view`), so the
     // next commit paints it. A failure leaves the title fallback and never fails the page.
     if let Some(media) = state.media.as_ref()
@@ -1161,6 +1358,11 @@ fn on_modal_action(state: &mut AppState, action: ModalAction, tx: &mut Tx) {
                 tx.quit();
             }
         }
+        _ if state.renaming.is_some() => match action {
+            ModalAction::Submit(name) => submit_rename(state, &name, tx),
+            ModalAction::Secondary => close_rename(state, tx),
+            _ => {}
+        },
         _ => {}
     }
 }
@@ -1209,33 +1411,97 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
 }
 
 fn import_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El {
+    let title = text("Import files")
+        .key("import-title")
+        .font(type_::BODY)
+        .color(colors.text)
+        .grow(1.0)
+        .h(HEADER_CONTENT_HEIGHT)
+        .py(12.0);
     col()
         .key("root")
         .w_full()
         .h_full()
         .fill(colors.background)
         .on_key(on_key)
-        .child(import::view(state, colors, scale))
+        .child(header(colors, true, title))
+        .child(import::view(state, colors))
+        .child(grid::view(state, colors, "Dropped files show here", scale))
         .child(footer::view(
             colors,
             &state.config.keybinds,
-            state.status.as_deref(),
+            footer_status(state).as_deref(),
             footer::Screen::Import,
         ))
 }
 
+/// The height of the header's search box, or the title that takes its place.
+const HEADER_CONTENT_HEIGHT: f32 = 44.0;
+
+/// The header row every screen shows, `content` (the search box or a title) with the back button
+/// to its left when `back`, and the 1 px divider spanning the window under it.
+fn header(colors: crate::theme::Palette, back: bool, content: El) -> El {
+    let mut row = row()
+        .key("header")
+        .w_full()
+        .px(grid::INSET)
+        .py(8.0)
+        .gap(8.0)
+        .center_y();
+    if back {
+        row = row.child(back_button(colors));
+    }
+    col().w_full().child(row.child(content)).child(
+        el().key("header-divider")
+            .w_full()
+            .h(1.0)
+            .fill(colors.border),
+    )
+}
+
+/// The header's back button. It sends Escape through [`on_key`], so it does exactly what
+/// Escape does on the current screen's grid.
+pub fn back_button(colors: crate::theme::Palette) -> El {
+    el().key("back")
+        .role("button")
+        .label("Back")
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        // The header content's height and top padding, so the arrow shares the title's and the
+        // search text's line box (and baseline) instead of centring its glyph in its own box.
+        .w(32.0)
+        .h(HEADER_CONTENT_HEIGHT)
+        .py(12.0)
+        .justify_center()
+        .radius(crate::theme::RADIUS)
+        .child(text("←").font(type_::BODY).color(colors.text))
+        .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+            let escape = rune::KeyEvent {
+                key: rune::Key::Escape,
+                mods: Default::default(),
+            };
+            on_key(state, &escape, tx);
+        })
+}
+
 fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El {
+    let shell = home_page(state, colors, scale);
+    match &state.modal {
+        Some(modal) => shell.child(modal::view(modal, colors, modal_handlers())),
+        None => shell,
+    }
+}
+
+fn home_page(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El {
     let search = text_input(&state.query, type_::BODY)
         .key("search")
         .label("Search")
         .placeholder("Search GIFs", colors.muted)
         .single_line()
         .color(colors.text)
-        .w_full()
-        .h(44.0)
-        .padding(12.0)
-        .radius(8.0)
-        .fill(colors.surface)
+        .grow(1.0)
+        .h(HEADER_CONTENT_HEIGHT)
+        .py(12.0)
         .on_edit(|state: &mut AppState| &mut state.query)
         .on_input_key(
             |state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx| {
@@ -1271,12 +1537,12 @@ fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El
         .h_full()
         .fill(colors.background)
         .on_key(on_key)
-        .child(col().w_full().padding(16.0).child(search))
+        .child(header(colors, state.mode == Mode::Search, search))
         .child(grid::view(state, colors, empty, scale))
         .child(footer::view(
             colors,
             &state.config.keybinds,
-            state.status.as_deref(),
+            footer_status(state).as_deref(),
             footer_screen,
         ))
 }

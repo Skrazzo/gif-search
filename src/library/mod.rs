@@ -217,9 +217,8 @@ impl std::error::Error for ImportError {}
 
 /// Imports one file into the library and returns its manifest entry.
 ///
-/// GIFs are copied as-is unless `compress` is set and the file is over [`MAX_GIF_BYTES`];
-/// WebP stays as it is; PNG/JPEG become a first-frame WebP at native size. The source file is
-/// only read. Name collisions get a numeric suffix through [`Library::add_bytes`].
+/// The file goes through [`prepare_file`]; the source file is only read. Name collisions get a
+/// numeric suffix through [`Library::add_bytes`].
 pub fn import_file(
     library: &mut Library,
     runner: &dyn CommandRunner,
@@ -227,37 +226,76 @@ pub fn import_file(
     compress: bool,
     added_at: u64,
 ) -> Result<Entry, ImportError> {
-    let bytes = fs::read(path).map_err(|source| ImportError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let format = sniff(&bytes).ok_or(ImportError::Unsupported)?;
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
         .ok_or(ImportError::Unsupported)?;
-
-    let (kind, stored) = match format {
-        Format::Gif => {
-            let stored = if compress && bytes.len() as u64 > MAX_GIF_BYTES {
-                compress_or_original(library.dir(), runner, &bytes).map_err(ImportError::Library)?
-            } else {
-                bytes
-            };
-            (Kind::Gif, stored)
-        }
-        Format::Webp => (Kind::Webp, bytes),
-        Format::Png | Format::Jpeg => {
-            let stored = first_frame_bytes(library.dir(), runner, &bytes)?;
-            (Kind::Webp, stored)
-        }
-    };
-
+    let prepared = prepare_file(library.dir(), runner, path, compress)?;
+    let kind = prepared.format.kind();
     let id = library.unique_import_id(stem, kind);
     library
-        .add_bytes(&id, &id, kind, 0, 0, Source::Import, added_at, &stored)
+        .add_bytes(
+            &id,
+            &id,
+            kind,
+            0,
+            0,
+            Source::Import,
+            added_at,
+            &prepared.bytes,
+        )
         .map_err(ImportError::Library)
+}
+
+/// A file run through the import pipeline: its format and the bytes to store.
+#[derive(Debug)]
+pub struct Prepared {
+    pub format: Format,
+    pub bytes: Vec<u8>,
+}
+
+/// The import pipeline for one file, used by the import screen and the startup scan.
+///
+/// GIFs are kept as they are unless `compress` is set and the file is over [`MAX_GIF_BYTES`]
+/// (see [`rewrites`]); WebP stays as it is; PNG/JPEG become a first-frame WebP at native size.
+/// Temp files live in `dir`; nothing else is written.
+pub fn prepare_file(
+    dir: &Path,
+    runner: &dyn CommandRunner,
+    path: &Path,
+    compress: bool,
+) -> Result<Prepared, ImportError> {
+    let bytes = fs::read(path).map_err(|source| ImportError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let format = sniff(&bytes).ok_or(ImportError::Unsupported)?;
+    let bytes = match format {
+        Format::Gif if rewrites(format, bytes.len() as u64, compress) => {
+            compress_or_original(dir, runner, &bytes).map_err(ImportError::Library)?
+        }
+        Format::Png | Format::Jpeg => first_frame_bytes(dir, runner, &bytes)?,
+        Format::Gif | Format::Webp => bytes,
+    };
+    Ok(Prepared { format, bytes })
+}
+
+/// Whether the import pipeline rewrites a file of this format and size: a GIF over
+/// [`MAX_GIF_BYTES`] when compressing, and every PNG/JPEG.
+pub fn rewrites(format: Format, len: u64, compress: bool) -> bool {
+    match format {
+        Format::Gif => compress && len > MAX_GIF_BYTES,
+        Format::Webp => false,
+        Format::Png | Format::Jpeg => true,
+    }
+}
+
+/// Whether a file the startup scan found needs the pipeline's rewrite (compression on) before
+/// [`Library::adopt`]; such a file can call ImageMagick, so the app runs it off the UI thread.
+pub fn needs_rewrite(path: &Path) -> bool {
+    let len = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    detect_format(path).is_some_and(|format| rewrites(format, len, true))
 }
 
 /// Decodes a picture's first frame into a native-size WebP through ImageMagick.
@@ -351,6 +389,27 @@ impl From<manifest::ManifestError> for LibraryError {
     }
 }
 
+/// Why a rename was refused or failed. Every variant renders as the reason the rename modal shows.
+#[derive(Debug)]
+pub enum RenameError {
+    Blank,
+    /// Another file of the same type already has the resulting file name.
+    Taken(String),
+    Library(LibraryError),
+}
+
+impl std::fmt::Display for RenameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenameError::Blank => write!(f, "The name cannot be blank."),
+            RenameError::Taken(file) => write!(f, "{file} already exists."),
+            RenameError::Library(error) => write!(f, "Could not rename: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RenameError {}
+
 /// An opened library directory with its manifest in memory.
 #[derive(Clone, Debug)]
 pub struct Library {
@@ -399,14 +458,13 @@ impl Library {
         file_url(&self.path_for(entry))
     }
 
-    /// Self-heals the manifest: drops entries whose file vanished and registers media files
-    /// copied into the directory by hand. New files are newest-mtime first; equal mtimes break
-    /// by file name. Undecodable/unknown files are ignored.
-    pub fn scan(&mut self) -> Result<bool, LibraryError> {
-        let old = self.manifest.entries.clone();
-
-        let mut present = HashSet::new();
-        let entries: Vec<_> = std::fs::read_dir(&self.dir)
+    /// Self-heals the manifest: drops entries whose file vanished, removes temp files another
+    /// process left behind ([`stale_temp`]), and returns the media files copied into the
+    /// directory by hand for [`Library::adopt`]. The order is oldest first (by mtime, equal mtimes
+    /// by file name, last name first), so adopting them one by one at the front leaves the newest
+    /// at the very front. Dot files and non-media files are ignored.
+    pub fn scan(&mut self) -> Result<Vec<PathBuf>, LibraryError> {
+        let paths: Vec<_> = std::fs::read_dir(&self.dir)
             .map_err(|source| LibraryError::Io {
                 path: self.dir.clone(),
                 source,
@@ -415,59 +473,127 @@ impl Library {
             .map(|entry| entry.path())
             .filter(|path| path.is_file())
             .collect();
-        for path in &entries {
-            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                present.insert(name.to_string());
+        for path in &paths {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(stale_temp)
+            {
+                let _ = fs::remove_file(path);
             }
         }
-
-        let mut survivors: Vec<Entry> = old
+        let present: HashSet<&str> = paths
             .iter()
-            .filter(|entry| present.contains(&entry.file))
-            .cloned()
+            .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
             .collect();
-        let known: HashSet<String> = survivors.iter().map(|entry| entry.file.clone()).collect();
 
-        let mut fresh = Vec::new();
-        for path in entries {
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if name == MANIFEST_NAME || name.starts_with('.') || known.contains(name) {
-                continue;
-            }
-            let Some(kind) = detect_file(&path) else {
-                continue;
-            };
-            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let added_at = modified_millis(&path);
-            fresh.push(Entry {
-                id: id.to_string(),
-                title: id.to_string(),
-                file: name.to_string(),
-                kind,
-                width: 0,
-                height: 0,
-                source: Source::Import,
-                added_at,
-            });
-        }
-
-        fresh.sort_by(|a, b| {
-            b.added_at
-                .cmp(&a.added_at)
-                .then_with(|| a.file.cmp(&b.file))
-        });
-        fresh.append(&mut survivors);
-        self.manifest.entries = fresh;
-
-        let changed = self.manifest.entries != old;
-        if changed {
+        let before = self.manifest.entries.len();
+        self.manifest
+            .entries
+            .retain(|entry| present.contains(entry.file.as_str()));
+        if self.manifest.entries.len() != before {
             self.save_manifest()?;
         }
-        Ok(changed)
+
+        let known: HashSet<&str> = self
+            .manifest
+            .entries
+            .iter()
+            .map(|entry| entry.file.as_str())
+            .collect();
+        let mut fresh: Vec<(u64, String, PathBuf)> = paths
+            .iter()
+            .filter_map(|path| {
+                let name = path.file_name()?.to_str()?.to_string();
+                if name == MANIFEST_NAME || name.starts_with('.') || known.contains(name.as_str()) {
+                    return None;
+                }
+                detect_format(path)?;
+                Some((modified_millis(path), name, path.clone()))
+            })
+            .collect();
+        fresh.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+        Ok(fresh.into_iter().map(|(_, _, path)| path).collect())
+    }
+
+    /// Registers a file [`Library::scan`] found, at the front, under its own name.
+    ///
+    /// With a pipeline result, the result replaces the file first. It is written in full to a
+    /// temp file beside it and renamed into place, so a failure leaves the original intact. A GIF
+    /// the pipeline kept (compression failed or grew the file) is not rewritten. Without a result
+    /// the file is registered as it is.
+    ///
+    /// A WebP under another extension (a converted PNG/JPEG) then moves to `<stem>.webp`, with a
+    /// numeric suffix when that name is taken, so nothing is overwritten. A quit between the two
+    /// steps leaves only that one WebP file, which the next scan finds and moves here.
+    pub fn adopt(&mut self, path: &Path, prepared: Option<Prepared>) -> Result<Entry, ImportError> {
+        let added_at = modified_millis(path);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(ImportError::Unsupported)?
+            .to_string();
+        let io = |path: &Path, source| {
+            ImportError::Library(LibraryError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        };
+
+        let (kind, file) = match prepared {
+            None => match detect_format(path) {
+                Some(format @ (Format::Gif | Format::Webp)) => (format.kind(), name),
+                _ => return Err(ImportError::Unsupported),
+            },
+            Some(Prepared { format, bytes }) => {
+                // The pipeline only ever returns smaller GIF bytes, so an equal length is the
+                // original; a PNG/JPEG is always converted.
+                let len = fs::metadata(path).map_err(|source| io(path, source))?.len();
+                if matches!(format, Format::Png | Format::Jpeg) || len != bytes.len() as u64 {
+                    write_atomic(path, &bytes).map_err(ImportError::Library)?;
+                }
+                (format.kind(), name)
+            }
+        };
+        let is_webp = |file: &str| {
+            Path::new(file)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("webp"))
+        };
+        let file = if kind == Kind::Webp && !is_webp(&file) {
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .ok_or(ImportError::Unsupported)?;
+            let target = self.unique_file(stem, Kind::Webp);
+            fs::rename(path, self.dir.join(&target)).map_err(|source| io(path, source))?;
+            target
+        } else {
+            file
+        };
+
+        let stem = Path::new(&file)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&file);
+        let id = self.unique_import_id(stem, kind);
+        let entry = Entry {
+            id: id.clone(),
+            title: id,
+            file,
+            kind,
+            width: 0,
+            height: 0,
+            source: Source::Import,
+            added_at,
+        };
+        self.manifest.insert_front(entry.clone());
+        if let Err(error) = self.save_manifest() {
+            // The file stays in place, so the next startup scan finds it again.
+            self.manifest.remove(&entry.id, kind);
+            return Err(ImportError::Library(error));
+        }
+        Ok(entry)
     }
 
     /// Adds a new media file and its manifest entry at the front. An already-registered
@@ -546,6 +672,87 @@ impl Library {
         Ok(true)
     }
 
+    /// Renames one variant: its title, and its file to `<name>.<ext>` through [`safe_stem`]. An
+    /// imported item's id follows the new file stem; a Klipy item keeps its id so it is still
+    /// recognised as saved. Recency order is unchanged; an unchanged name changes nothing.
+    ///
+    /// Another file is never overwritten. The file is renamed first, then the manifest is
+    /// saved; if that save fails the file is renamed back and memory is left unchanged.
+    pub fn rename(&mut self, id: &str, kind: Kind, name: &str) -> Result<Entry, RenameError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(RenameError::Blank);
+        }
+        let Some(index) = self
+            .manifest
+            .entries
+            .iter()
+            .position(|entry| entry.id == id && entry.kind == kind)
+        else {
+            return Err(RenameError::Library(LibraryError::Io {
+                path: self.dir.clone(),
+                source: io::Error::new(io::ErrorKind::NotFound, format!("{id} is not saved")),
+            }));
+        };
+        let old = self.manifest.entries[index].clone();
+        if name == old.title {
+            return Ok(old);
+        }
+
+        let stem = safe_stem(name);
+        let file = format!("{stem}.{}", kind.extension());
+        let new_id = match old.source {
+            Source::Import => stem,
+            Source::Remote => old.id.clone(),
+        };
+        let moves = file != old.file;
+        let taken = self
+            .manifest
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(other, entry)| {
+                other != index && entry.kind == kind && (entry.file == file || entry.id == new_id)
+            });
+        if taken || (moves && self.dir.join(&file).exists()) {
+            return Err(RenameError::Taken(file));
+        }
+
+        let from = self.dir.join(&old.file);
+        let to = self.dir.join(&file);
+        if moves {
+            // `hard_link` refuses an existing target, where `rename` would replace it.
+            let failed = |source| {
+                RenameError::Library(LibraryError::Io {
+                    path: from.clone(),
+                    source,
+                })
+            };
+            fs::hard_link(&from, &to).map_err(|source| match source.kind() {
+                io::ErrorKind::AlreadyExists => RenameError::Taken(file.clone()),
+                _ => failed(source),
+            })?;
+            if let Err(source) = fs::remove_file(&from) {
+                let _ = fs::remove_file(&to);
+                return Err(failed(source));
+            }
+        }
+        let mut next = self.manifest.clone();
+        let entry = &mut next.entries[index];
+        entry.id = new_id;
+        entry.title = name.to_string();
+        entry.file = file;
+        let entry = entry.clone();
+        if let Err(error) = next.save(&self.manifest_path()) {
+            if moves {
+                let _ = fs::rename(&to, &from);
+            }
+            return Err(RenameError::Library(error.into()));
+        }
+        self.manifest = next;
+        Ok(entry)
+    }
+
     fn save_manifest(&self) -> Result<(), LibraryError> {
         self.manifest.save(&self.manifest_path())?;
         Ok(())
@@ -584,9 +791,13 @@ impl Library {
 
 /// A flat file stem: a single normal path component is preserved (imported names keep spaces
 /// and punctuation), anything that could escape the directory is reduced to safe characters.
+/// Leading dots are dropped, so a name never becomes a hidden file the scan would ignore.
 pub fn safe_stem(id: &str) -> String {
-    let path = Path::new(id);
-    if id != "." && id != ".." && path.file_name().and_then(|name| name.to_str()) == Some(id) {
+    let id = id.trim_start_matches('.');
+    if id.is_empty() {
+        return "media".to_string();
+    }
+    if Path::new(id).file_name().and_then(|name| name.to_str()) == Some(id) {
         return id.to_string();
     }
 
@@ -607,13 +818,23 @@ pub fn safe_stem(id: &str) -> String {
     }
 }
 
-/// Media formats the startup scan can identify from magic bytes alone (no `magick`).
+/// Media formats identified from magic bytes alone (no `magick`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Gif,
     Webp,
     Png,
     Jpeg,
+}
+
+impl Format {
+    /// The library variant the import pipeline stores this format as.
+    pub fn kind(self) -> Kind {
+        match self {
+            Format::Gif => Kind::Gif,
+            Format::Webp | Format::Png | Format::Jpeg => Kind::Webp,
+        }
+    }
 }
 
 /// Detects a media format from its first bytes.
@@ -633,15 +854,11 @@ pub fn sniff(bytes: &[u8]) -> Option<Format> {
     None
 }
 
-fn detect_file(path: &Path) -> Option<Kind> {
+fn detect_format(path: &Path) -> Option<Format> {
     let mut header = [0u8; 12];
     let mut file = fs::File::open(path).ok()?;
     let read = file.read(&mut header).ok()?;
-    match sniff(&header[..read])? {
-        Format::Gif => Some(Kind::Gif),
-        Format::Webp => Some(Kind::Webp),
-        Format::Png | Format::Jpeg => None,
-    }
+    sniff(&header[..read])
 }
 
 fn modified_millis(path: &Path) -> u64 {
@@ -673,6 +890,26 @@ const URL_SET: &AsciiSet = &CONTROLS
 pub fn file_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
     format!("file://{}", utf8_percent_encode(&raw, URL_SET))
+}
+
+/// Whether `name` is one of this app's temp files ([`temp_path`], [`write_atomic`] and the
+/// manifest's) left by another process, i.e. an earlier run that quit mid-write. The current
+/// process's own temps are in use.
+fn stale_temp(name: &str) -> bool {
+    let pid = match name.strip_prefix(".gif-search-") {
+        // `.gif-search-<pid>.<n>.<label>`
+        Some(rest) => rest.split('.').next(),
+        // `.<name>.<pid>.<n>.tmp`
+        None if name.starts_with('.') => name
+            .strip_suffix(".tmp")
+            .and_then(|rest| rest.rsplit_once('.'))
+            .filter(|(_, n)| n.parse::<u64>().is_ok())
+            .and_then(|(rest, _)| rest.rsplit_once('.'))
+            .map(|(_, pid)| pid),
+        None => None,
+    };
+    pid.and_then(|pid| pid.parse::<u32>().ok())
+        .is_some_and(|pid| pid != std::process::id())
 }
 
 /// Writes bytes through a temp file in the same directory, then renames into place.

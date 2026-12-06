@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::command::{CommandError, CommandRunner};
@@ -42,11 +42,11 @@ pub trait Clipboard {
 pub struct SystemClipboard {
     os: Os,
     session: Session,
-    runner: Rc<dyn CommandRunner>,
+    runner: Arc<dyn CommandRunner + Send + Sync>,
 }
 
 impl SystemClipboard {
-    pub fn new(os: Os, session: Session, runner: Rc<dyn CommandRunner>) -> Self {
+    pub fn new(os: Os, session: Session, runner: Arc<dyn CommandRunner + Send + Sync>) -> Self {
         Self {
             os,
             session,

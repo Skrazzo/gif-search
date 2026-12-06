@@ -5,7 +5,7 @@ use std::rc::Rc;
 use rune::tok::type_;
 use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS};
 
 /// A labelled link shown inside a modal. The URL is handed to the app's action handler; the
 /// component never launches a browser itself.
@@ -30,7 +30,8 @@ pub enum ModalAction {
     Link(String),
     /// The primary button was pressed on a modal without an input.
     Primary,
-    /// The secondary button, or Escape/outside click when a secondary exists.
+    /// The secondary button, or Escape/outside click when a secondary exists or the modal is
+    /// dismissable.
     Secondary,
 }
 
@@ -43,6 +44,8 @@ pub struct Modal {
     pub input: Option<ModalInput>,
     pub primary: String,
     pub secondary: Option<String>,
+    /// Escape and an outside click dismiss it even without a secondary button.
+    pub dismissable: bool,
 }
 
 impl Modal {
@@ -54,6 +57,7 @@ impl Modal {
             input: None,
             primary: "OK".to_string(),
             secondary: None,
+            dismissable: false,
         }
     }
 
@@ -75,6 +79,11 @@ impl Modal {
         self
     }
 
+    pub fn dismissable(mut self) -> Self {
+        self.dismissable = true;
+        self
+    }
+
     pub fn with_secondary(mut self, label: impl Into<String>) -> Self {
         self.secondary = Some(label.into());
         self
@@ -92,7 +101,7 @@ pub struct Handlers<S: 'static> {
 }
 
 /// Renders a blocking modal over its host. The layer behind receives no pointer or key events;
-/// Escape is ignored unless a secondary action exists.
+/// Escape is ignored unless a secondary action exists or the modal is dismissable.
 pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -> El {
     let mut card = col()
         .key("modal-card")
@@ -100,7 +109,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
         .max_h(680.0)
         .gap(16.0)
         .padding(24.0)
-        .radius(12.0)
+        .radius(RADIUS)
         .fill(colors.surface)
         .border(1.0, colors.border)
         .child(
@@ -163,7 +172,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
             .w_full()
             .h(40.0)
             .padding(10.0)
-            .radius(8.0)
+            .radius(RADIUS)
             .fill(colors.background)
             .on_edit(edit)
             .on_submit(move |state: &mut S, _tx| {
@@ -184,7 +193,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
                 .focusable(true)
                 .cursor(Cursor::Pointer)
                 .padding(10.0)
-                .radius(8.0)
+                .radius(RADIUS)
                 .fill(colors.background)
                 .on_press_tx(move |state: &mut S, tx: &mut Tx| {
                     action(state, ModalAction::Secondary, tx);
@@ -202,7 +211,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
         .default_button()
         .cursor(Cursor::Pointer)
         .padding(10.0)
-        .radius(8.0)
+        .radius(RADIUS)
         .fill(colors.accent)
         .child(
             text(modal.primary.clone())
@@ -241,7 +250,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
         )
         .child(card);
 
-    if modal.secondary.is_some() {
+    if modal.secondary.is_some() || modal.dismissable {
         let dismiss = handlers.action.clone();
         layer.modal_tx(true, move |state: &mut S, tx: &mut Tx| {
             dismiss(state, ModalAction::Secondary, tx);

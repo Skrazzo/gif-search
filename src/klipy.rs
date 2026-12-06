@@ -17,6 +17,8 @@ pub struct Media {
     pub url: String,
     pub width: u32,
     pub height: u32,
+    /// The file size in bytes: Klipy's `size` when it reports one, or the library file's.
+    pub size: Option<u64>,
 }
 
 /// One search result.
@@ -216,6 +218,8 @@ struct Variant {
     width: Option<f64>,
     #[serde(default)]
     height: Option<f64>,
+    #[serde(default)]
+    size: Option<f64>,
 }
 
 impl Item {
@@ -259,6 +263,10 @@ fn media(variant: &Variant) -> Option<Media> {
         url,
         width: variant.width.unwrap_or(0.0).max(0.0) as u32,
         height: variant.height.unwrap_or(0.0).max(0.0) as u32,
+        size: variant
+            .size
+            .filter(|size| *size >= 0.0)
+            .map(|size| size as u64),
     })
 }
 

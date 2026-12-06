@@ -12,6 +12,11 @@ use rune::{Env, Runtime};
 
 const SCALE: f32 = 2.0;
 
+/// The side the grid draws (and decodes) a cell image at in the default window.
+fn image_side() -> f32 {
+    grid::image_side(app::WINDOW_SIZE.0)
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -60,7 +65,7 @@ fn decode_visible(runtime: &mut Runtime<AppState>) {
         let media = runtime.state.media.as_ref().expect("media");
         let mut handle = None;
         for _ in 0..500 {
-            if let Some(image) = media.image(item, SCALE, index == selected) {
+            if let Some(image) = media.image(item, image_side(), SCALE, index == selected) {
                 handle = Some(image);
                 break;
             }
@@ -100,14 +105,11 @@ fn library_items_paint_an_image_inside_the_cell() {
 
     for item in &items {
         let image_key = format!("{}-image", grid::cell_key(item));
-        let cell = rect(&runtime, &grid::cell_key(item));
+        let cell = rect(&runtime, &grid::box_key(item));
         let image = rect(&runtime, &image_key);
 
         assert!(image[2] > 0.0 && image[3] > 0.0, "{image_key} painted");
-        assert!(
-            image[0] >= cell[0] && image[1] >= cell[1],
-            "inside the cell"
-        );
+        assert!(image[0] >= cell[0] && image[1] >= cell[1], "inside the box");
         assert!(
             image[0] + image[2] <= cell[0] + cell[2] + 0.5,
             "{image_key} stays within the cell width"
@@ -116,57 +118,62 @@ fn library_items_paint_an_image_inside_the_cell() {
             image[1] + image[3] <= cell[1] + cell[3] + 0.5,
             "{image_key} stays within the cell height"
         );
-        assert!(image[2] <= grid::CELL_WIDTH && image[3] <= grid::CELL_HEIGHT);
     }
 }
 
 #[test]
-fn the_painted_image_fits_the_cell_image_box() {
+fn the_media_fills_the_box_inside_its_inner_padding() {
     let wide = local_item("wide", fixture("wide.gif"));
     let portrait = local_item("portrait", fixture("portrait.gif"));
     let mut runtime = runtime(state_with(vec![wide.clone(), portrait.clone()]));
     decode_visible(&mut runtime);
 
-    let max_w = grid::CELL_WIDTH - 2.0 * grid::PADDING;
-    let max_h = grid::CELL_HEIGHT - 2.0 * grid::PADDING - grid::TITLE_HEIGHT - grid::IMAGE_GAP;
-    let wide_rect = rect(&runtime, &format!("{}-image", grid::cell_key(&wide)));
-    let portrait_rect = rect(&runtime, &format!("{}-image", grid::cell_key(&portrait)));
-
-    assert!(
-        (wide_rect[2] - max_w).abs() < 0.5,
-        "a wide image fills the box width: {wide_rect:?} vs {max_w}"
-    );
-    assert!(
-        (portrait_rect[3] - max_h).abs() < 0.5,
-        "a tall image fills the box height: {portrait_rect:?} vs {max_h}"
-    );
+    for item in [&wide, &portrait] {
+        let media_box = rect(&runtime, &grid::box_key(item));
+        let image = rect(&runtime, &format!("{}-image", grid::cell_key(item)));
+        let inset = [
+            image[0] - media_box[0],
+            image[1] - media_box[1],
+            media_box[0] + media_box[2] - image[0] - image[2],
+            media_box[1] + media_box[3] - image[1] - image[3],
+        ];
+        for side in inset {
+            assert!(
+                (side - grid::BOX_PADDING).abs() < 0.5,
+                "{}: the media sits {} inside the box: {inset:?}",
+                item.id,
+                grid::BOX_PADDING
+            );
+        }
+    }
 }
 
 #[test]
 fn decoded_thumbnails_fill_the_image_box() {
-    let (max_w, max_h) = grid::image_box();
+    let (max_w, max_h) = (image_side(), image_side());
     for name in ["portrait", "square", "wide"] {
         let path = fixture(&format!("{name}.gif"));
         let item = local_item(name, path.clone());
         let mut runtime = runtime(state_with(vec![item.clone()]));
         let image_key = format!("{}-image", grid::cell_key(&item));
-        let spinner = grid::spinner_key(&item);
+        let loading = grid::loading_key(&item);
 
         assert!(
-            runtime.find(&spinner).is_some(),
-            "{name}: the pending cell shows its spinner"
+            runtime.find(&loading).is_some(),
+            "{name}: the pending cell shows Loading..."
         );
         assert!(
             runtime.find(&image_key).is_none(),
             "{name}: no image element before the decode lands"
         );
 
-        let image = runtime
-            .state
-            .media
-            .as_ref()
-            .expect("media")
-            .local_image(&path, SCALE);
+        let image =
+            runtime
+                .state
+                .media
+                .as_ref()
+                .expect("media")
+                .local_image(&path, image_side(), SCALE);
         image.wait().unwrap();
         for _ in 0..3 {
             runtime.frame(1.0 / 60.0);
@@ -178,9 +185,46 @@ fn decoded_thumbnails_fill_the_image_box() {
             (max_w, max_h),
             "{name}: the decoded image fills the image box"
         );
-        assert!(runtime.find(&spinner).is_none(), "{name}: spinner replaced");
+        assert!(
+            runtime.find(&loading).is_none(),
+            "{name}: Loading... replaced"
+        );
         drop(image);
     }
+}
+
+#[test]
+fn a_wider_window_decodes_the_media_at_the_larger_size_it_draws() {
+    let path = fixture("large.gif");
+    let item = local_item("big", path.clone());
+    let mut runtime = runtime(state_with(vec![item.clone()]));
+    let width = app::WINDOW_SIZE.0 + 200.0;
+    runtime.set_viewport((width, app::WINDOW_SIZE.1), SCALE);
+    for _ in 0..3 {
+        runtime.frame(1.0 / 60.0);
+    }
+    let drawn = grid::image_side(runtime.state.grid_width);
+    assert!(drawn > image_side(), "the setup grows the cell: {drawn}");
+
+    let media = runtime.state.media.as_ref().expect("media");
+    let decodes = media.decodes();
+    let image = media.local_image(&path, drawn, SCALE);
+    assert_eq!(
+        media.decodes(),
+        decodes,
+        "the view already decoded the selected cell at the size it draws"
+    );
+    let [w, h] = image.wait().unwrap();
+    assert_eq!(
+        w.max(h),
+        (drawn * SCALE).ceil() as u32,
+        "fitted to the drawn square"
+    );
+    runtime.update(|_, tx| tx.instant());
+    runtime.frame(1.0 / 60.0);
+    let painted = rect(&runtime, &format!("{}-image", grid::cell_key(&item)));
+    assert_eq!((painted[2], painted[3]), (drawn, drawn));
+    drop(image);
 }
 
 /// The fit mode has no `ElementInfo` field, so guard the source that decides it: the cell
@@ -205,38 +249,45 @@ fn grid_thumbnails_are_fitted_not_cropped() {
 }
 
 #[test]
-fn a_pending_cell_shows_a_spinner_until_its_image_lands() {
+fn a_pending_cell_shows_loading_text_until_its_image_lands() {
     let path = fixture("square.gif");
     let item = local_item("cat", path.clone());
     let mut runtime = runtime(state_with(vec![item.clone()]));
-    let spinner = grid::spinner_key(&item);
+    let loading = grid::loading_key(&item);
     let image_key = format!("{}-image", grid::cell_key(&item));
 
     assert!(
-        runtime.find(&spinner).is_some(),
-        "the pending cell shows its spinner"
+        runtime.find(&loading).is_some(),
+        "the pending cell shows Loading..."
     );
-    assert!(
-        runtime.animating,
-        "the spinner keeps the frame clock running while visible"
+    assert_eq!(
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(loading.as_str()))
+            .and_then(|element| element.text)
+            .as_deref(),
+        Some("Loading..."),
+        "the pending cell says Loading..."
     );
     assert!(
         runtime.find(&image_key).is_none(),
         "no image element before the decode lands"
     );
 
-    let image = runtime
-        .state
-        .media
-        .as_ref()
-        .expect("media")
-        .local_image(&path, SCALE);
+    let image =
+        runtime
+            .state
+            .media
+            .as_ref()
+            .expect("media")
+            .local_image(&path, image_side(), SCALE);
     image.wait().unwrap();
     for _ in 0..3 {
         runtime.frame(1.0 / 60.0);
     }
 
-    assert!(runtime.find(&spinner).is_none(), "the spinner is replaced");
+    assert!(runtime.find(&loading).is_none(), "Loading... is replaced");
     assert!(
         runtime.find(&image_key).is_some(),
         "the image element is present once decoded"
@@ -245,33 +296,11 @@ fn a_pending_cell_shows_a_spinner_until_its_image_lands() {
 }
 
 #[test]
-fn the_spinner_turns_while_its_cell_is_visible() {
-    let item = local_item("cat", fixture("square.gif"));
-    let mut runtime = runtime(state_with(vec![item.clone()]));
-    let spinner = grid::spinner_key(&item);
-    let phase = |runtime: &Runtime<AppState>| {
-        runtime
-            .elements()
-            .into_iter()
-            .find(|element| element.key.as_deref() == Some(spinner.as_str()))
-            .and_then(|element| element.loop_phase)
-    };
-
-    let first = phase(&runtime).expect("the spinner owns a loop phase");
-    for _ in 0..10 {
-        runtime.frame(1.0 / 60.0);
-    }
-    let second = phase(&runtime).expect("the spinner keeps its loop phase");
-
-    assert_ne!(first, second, "the spinner turns with the frame clock");
-}
-
-#[test]
 fn a_missing_file_renders_the_text_fallback_instead_of_panicking() {
     let missing = PathBuf::from("/tmp/opencode/gif-search-no-such-file.gif");
     let item = local_item("gone", missing);
     // The first item is the selected cell, which always gets an animated handle; the missing
-    // file is a still cell, the kind that shows a spinner while its bytes are on their way.
+    // file is a still cell, the kind that shows Loading... while its bytes are on their way.
     let selected = local_item("square", fixture("square.gif"));
     let mut runtime = runtime(state_with(vec![selected, item.clone()]));
     assert_eq!(runtime.state.selected, 0);
@@ -286,8 +315,8 @@ fn a_missing_file_renders_the_text_fallback_instead_of_panicking() {
         "no image element for a missing file"
     );
     assert!(
-        runtime.find(&grid::spinner_key(&item)).is_none(),
-        "a missing file is not on its way, so it shows no spinner"
+        runtime.find(&grid::loading_key(&item)).is_none(),
+        "a missing file is not on its way, so it shows no Loading..."
     );
     let title = runtime
         .elements()
@@ -320,7 +349,7 @@ fn an_animated_gif_decodes_as_an_animation() {
     let mut state = state_with(vec![local_item("animated", fixture("animated.gif"))]);
     app::setup(&mut state, Arc::new(|| {}));
     let media = state.media.as_ref().unwrap();
-    let image = media.local_image(&fixture("animated.gif"), SCALE);
+    let image = media.local_image(&fixture("animated.gif"), image_side(), SCALE);
 
     image.wait().unwrap();
 
@@ -338,6 +367,7 @@ fn downloaded_thumbnail_bytes_render_a_remote_result() {
             url: url.to_string(),
             width: 80,
             height: 80,
+            ..Default::default()
         },
         ..GifResult::default()
     };
@@ -352,7 +382,7 @@ fn downloaded_thumbnail_bytes_render_a_remote_result() {
         .media
         .as_ref()
         .unwrap()
-        .image(&item, SCALE, true)
+        .image(&item, image_side(), SCALE, true)
         .expect("cached remote bytes");
     image.wait().unwrap();
     runtime.update(|_, tx| tx.instant());

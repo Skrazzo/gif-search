@@ -95,7 +95,7 @@ fn every_role_override_reaches_the_view() {
             .unwrap_or_else(|| panic!("element {key:?} exists"))
     };
     assert_eq!(element("root").fill, config.colors.background);
-    assert_eq!(element("search").fill, config.colors.surface);
+    assert_eq!(element("header-divider").fill, config.colors.border);
     assert_eq!(element("search").text_color, Some(config.colors.text));
     assert_eq!(element("footer-border").fill, config.colors.border);
     assert_eq!(
@@ -168,14 +168,14 @@ fn the_home_screen_paints_roles_from_the_config() {
     }
 
     assert_eq!(element(&rt, "root").fill, colors.background);
-    assert_eq!(element(&rt, "search").fill, colors.surface);
+    assert_eq!(element(&rt, "header-divider").fill, colors.border);
     assert_eq!(element(&rt, "search").text_color, Some(colors.text));
     assert_eq!(element(&rt, "footer-border").fill, colors.border);
     assert_eq!(element(&rt, "footer-hints").text_color, Some(colors.muted));
-    let cell = element(&rt, "cell-x-gif");
+    let cell = element(&rt, "box-cell-x-gif");
     assert_eq!(cell.fill, colors.surface, "the cell surface");
     assert_eq!(
-        cell.border_color,
+        element(&rt, "ring-cell-x-gif").border_color,
         Some(colors.danger),
         "the armed border is danger"
     );
@@ -196,9 +196,9 @@ fn the_search_screen_paints_roles_from_the_config() {
     let rt = render(state);
 
     assert_eq!(element(&rt, "root").fill, colors.background);
-    assert_eq!(element(&rt, "search").fill, colors.surface);
+    assert_eq!(element(&rt, "header-divider").fill, colors.border);
     assert_eq!(
-        element(&rt, "cell-x-gif").border_color,
+        element(&rt, "ring-cell-x-gif").border_color,
         Some(colors.accent),
         "the selected result border is accent"
     );

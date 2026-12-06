@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use gif_search::library::manifest::{Kind, MANIFEST_NAME, Manifest, Source};
-use gif_search::library::{Entry, Library, safe_stem, write_atomic};
+use gif_search::library::{Entry, Library, RenameError, safe_stem, write_atomic};
 
 fn manifest_path(dir: &Path) -> std::path::PathBuf {
     dir.join(MANIFEST_NAME)
@@ -241,6 +241,13 @@ fn safe_stem_flattens_paths_and_rejects_empty_names() {
 }
 
 #[test]
+fn safe_stem_never_makes_a_hidden_file() {
+    assert_eq!(safe_stem(".hidden"), "hidden");
+    assert_eq!(safe_stem("..."), "media");
+    assert_eq!(safe_stem(".a.b"), "a.b");
+}
+
+#[test]
 fn a_failed_manifest_save_rolls_back_the_media_file_and_entry() {
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
@@ -379,4 +386,289 @@ fn bumping_a_variant_is_persisted_across_reopen() {
 
     let reopened = Library::open(dir.path()).unwrap();
     assert_eq!(reopened.entries()[0].id, "one", "recency is persisted");
+}
+
+fn media_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| {
+            (
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                fs::read(&path).unwrap(),
+            )
+        })
+        .filter(|(name, _)| name != MANIFEST_NAME)
+        .collect();
+    files.sort();
+    files
+}
+
+fn add(library: &mut Library, id: &str, kind: Kind, source: Source, bytes: &[u8]) -> Entry {
+    library
+        .add_bytes(id, id, kind, 1, 1, source, 1, bytes)
+        .unwrap()
+}
+
+#[test]
+fn renaming_an_import_moves_its_file_and_id_and_leaves_the_other_variant() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    add(&mut library, "old", Kind::Gif, Source::Import, b"old");
+    add(&mut library, "cat", Kind::Gif, Source::Import, b"cat gif");
+    let webp = add(&mut library, "cat", Kind::Webp, Source::Import, b"cat webp");
+    add(&mut library, "new", Kind::Gif, Source::Import, b"new");
+    let order: Vec<(String, Kind)> = library
+        .entries()
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.kind))
+        .collect();
+
+    let renamed = library.rename("cat", Kind::Gif, "Dog").unwrap();
+    assert_eq!(
+        library.find("Dog", Kind::Gif),
+        Some(&renamed),
+        "memory follows"
+    );
+    assert!(library.find("cat", Kind::Gif).is_none());
+    drop(library);
+
+    let reopened = Library::open(dir.path()).unwrap();
+    let entry = reopened
+        .find("Dog", Kind::Gif)
+        .expect("the id follows the name");
+    assert_eq!(entry, &renamed);
+    assert_eq!(
+        (entry.title.as_str(), entry.file.as_str()),
+        ("Dog", "Dog.gif")
+    );
+    assert!(
+        reopened.find("cat", Kind::Gif).is_none(),
+        "the old id is gone"
+    );
+    assert_eq!(fs::read(dir.path().join("Dog.gif")).unwrap(), b"cat gif");
+    assert!(!dir.path().join("cat.gif").exists(), "the old file is gone");
+    assert_eq!(
+        reopened.find("cat", Kind::Webp),
+        Some(&webp),
+        "the WebP entry is untouched"
+    );
+    assert_eq!(fs::read(dir.path().join("cat.webp")).unwrap(), b"cat webp");
+    let renamed_order: Vec<(String, Kind)> = reopened
+        .entries()
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.kind))
+        .collect();
+    let expected: Vec<(String, Kind)> = order
+        .into_iter()
+        .map(|(id, kind)| {
+            if (id.as_str(), kind) == ("cat", Kind::Gif) {
+                ("Dog".to_string(), kind)
+            } else {
+                (id, kind)
+            }
+        })
+        .collect();
+    assert_eq!(renamed_order, expected, "recency order is unchanged");
+}
+
+#[test]
+fn renaming_a_klipy_item_keeps_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    add(&mut library, "abc123", Kind::Gif, Source::Remote, b"remote");
+
+    let renamed = library.rename("abc123", Kind::Gif, "Funny cat").unwrap();
+    assert_eq!(
+        library.find("abc123", Kind::Gif),
+        Some(&renamed),
+        "memory follows"
+    );
+    assert_eq!(renamed.file, "Funny cat.gif");
+    drop(library);
+
+    let reopened = Library::open(dir.path()).unwrap();
+    let entry = reopened.find("abc123", Kind::Gif).expect("the id is kept");
+    assert_eq!(entry.title, "Funny cat");
+    assert_eq!(entry.file, "Funny cat.gif");
+    assert_eq!(entry.source, Source::Remote);
+    assert_eq!(
+        fs::read(dir.path().join("Funny cat.gif")).unwrap(),
+        b"remote"
+    );
+}
+
+#[test]
+fn a_renamed_file_name_is_sanitised_inside_the_library() {
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("library");
+    let mut library = Library::open(&dir).unwrap();
+    add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+
+    let entry = library.rename("cat", Kind::Gif, "../escape").unwrap();
+
+    let file = format!("{}.gif", safe_stem("../escape"));
+    assert_eq!(entry.file, file);
+    assert_eq!(fs::read(dir.join(&file)).unwrap(), b"cat");
+    let outside: Vec<String> = fs::read_dir(parent.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        outside,
+        ["library"],
+        "nothing is written outside the library"
+    );
+}
+
+#[test]
+fn a_blank_name_is_refused_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+    let manifest = fs::read(manifest_path(dir.path())).unwrap();
+    let files = media_files(dir.path());
+
+    let error = library.rename("cat", Kind::Gif, "  \t ").unwrap_err();
+
+    assert!(matches!(error, RenameError::Blank), "{error}");
+    assert_eq!(fs::read(manifest_path(dir.path())).unwrap(), manifest);
+    assert_eq!(media_files(dir.path()), files);
+}
+
+#[test]
+fn a_name_another_file_of_the_same_type_has_is_refused_and_overwrites_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+    add(&mut library, "dog", Kind::Gif, Source::Remote, b"dog");
+    fs::write(dir.path().join("fox.gif"), b"untracked").unwrap();
+    let manifest = fs::read(manifest_path(dir.path())).unwrap();
+    let files = media_files(dir.path());
+
+    for taken in ["dog", "fox"] {
+        let error = library.rename("cat", Kind::Gif, taken).unwrap_err();
+        let file = format!("{taken}.gif");
+        assert!(
+            matches!(&error, RenameError::Taken(name) if name == &file),
+            "{error}"
+        );
+        assert_eq!(error.to_string(), RenameError::Taken(file).to_string());
+    }
+
+    assert_eq!(fs::read(manifest_path(dir.path())).unwrap(), manifest);
+    assert_eq!(media_files(dir.path()), files, "every file keeps its bytes");
+}
+
+#[test]
+fn a_name_only_a_file_of_the_other_type_has_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+    add(&mut library, "dog", Kind::Webp, Source::Import, b"dog");
+
+    library.rename("cat", Kind::Gif, "dog").unwrap();
+
+    assert_eq!(fs::read(dir.path().join("dog.gif")).unwrap(), b"cat");
+    assert_eq!(fs::read(dir.path().join("dog.webp")).unwrap(), b"dog");
+}
+
+#[test]
+fn an_unchanged_name_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    // A Klipy item's title differs from its file stem, so an unchanged title must not move it.
+    let entry = library
+        .add_bytes(
+            "abc123",
+            "Funny",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            1,
+            b"remote",
+        )
+        .unwrap();
+    let manifest = fs::read(manifest_path(dir.path())).unwrap();
+
+    assert_eq!(
+        library.rename("abc123", Kind::Gif, " Funny ").unwrap(),
+        entry
+    );
+
+    assert_eq!(fs::read(manifest_path(dir.path())).unwrap(), manifest);
+    assert!(
+        dir.path().join("abc123.gif").exists(),
+        "the file is not moved"
+    );
+    assert_eq!(library.entries(), [entry]);
+}
+
+#[test]
+fn a_failed_manifest_save_rolls_back_the_file_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+    let manifest = manifest_path(dir.path());
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir(&manifest).unwrap();
+
+    let error = library.rename("cat", Kind::Gif, "Dog").unwrap_err();
+
+    assert!(error.to_string().contains(MANIFEST_NAME), "{error}");
+    assert_eq!(fs::read(dir.path().join("cat.gif")).unwrap(), b"cat");
+    assert!(
+        !dir.path().join("Dog.gif").exists(),
+        "the file rename is rolled back"
+    );
+    assert_eq!(library.entries(), [entry], "memory is unchanged");
+}
+
+#[test]
+fn an_import_cannot_take_the_id_of_another_variant_of_its_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+    add(&mut library, "dog", Kind::Gif, Source::Remote, b"dog");
+    library.rename("dog", Kind::Gif, "Funny").unwrap();
+    assert!(
+        !dir.path().join("dog.gif").exists(),
+        "the file name itself is free"
+    );
+    let manifest = fs::read(manifest_path(dir.path())).unwrap();
+
+    let error = library.rename("cat", Kind::Gif, "dog").unwrap_err();
+
+    assert!(matches!(error, RenameError::Taken(_)), "{error}");
+    assert_eq!(fs::read(manifest_path(dir.path())).unwrap(), manifest);
+    assert_eq!(fs::read(dir.path().join("cat.gif")).unwrap(), b"cat");
+}
+
+#[test]
+fn a_rename_never_replaces_a_target_that_appeared_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+    // A dangling symlink is on disk although `exists()` says it is not, like a file that
+    // appears between the check and the move.
+    let target = dir.path().join("new.gif");
+    std::os::unix::fs::symlink("nowhere", &target).unwrap();
+    let manifest = fs::read(manifest_path(dir.path())).unwrap();
+
+    let error = library.rename("cat", Kind::Gif, "new").unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        RenameError::Taken("new.gif".to_string()).to_string()
+    );
+    assert_eq!(
+        fs::read_link(&target).unwrap(),
+        Path::new("nowhere"),
+        "the target is untouched"
+    );
+    assert_eq!(fs::read(dir.path().join("cat.gif")).unwrap(), b"cat");
+    assert_eq!(fs::read(manifest_path(dir.path())).unwrap(), manifest);
+    assert_eq!(library.entries(), [entry]);
 }

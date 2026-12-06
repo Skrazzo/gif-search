@@ -8,9 +8,9 @@
         "title": "Cat",
         "type": "gif",
         "file": {
-          "sm": { "gif": { "url": "https://cdn.example/sm1.gif", "width": 220, "height": 160 } },
-          "md": { "gif": { "url": "https://cdn.example/md1.gif", "width": 480, "height": 350 } },
-          "hd": { "gif": { "url": "https://cdn.example/hd1.gif", "width": 960, "height": 700 } }
+          "sm": { "gif": { "url": "https://cdn.example/sm1.gif", "width": 220, "height": 160, "size": 98304 } },
+          "md": { "gif": { "url": "https://cdn.example/md1.gif", "width": 480, "height": 350, "size": 421888 } },
+          "hd": { "gif": { "url": "https://cdn.example/hd1.gif", "width": 960, "height": 700, "size": 1887436 } }
         }
       },
       {

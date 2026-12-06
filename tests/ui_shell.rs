@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::keybinds::{Action, Combo, ComboKey, Keybinds};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
-use gif_search::ui::{footer, grid};
+use gif_search::ui::{footer, grid, media};
 use rune::{Cursor, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
 #[derive(Default)]
@@ -99,12 +99,279 @@ fn click(runtime: &mut Runtime<AppState>, key: &str) {
     }
 }
 
+fn rect(runtime: &Runtime<AppState>, key: &str) -> [f32; 4] {
+    runtime
+        .presented(key)
+        .unwrap_or_else(|| panic!("{key} exists"))
+        .0
+}
+
+fn element(runtime: &Runtime<AppState>, key: &str) -> rune::ElementInfo {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} exists"))
+}
+
+/// Resizes the window and settles the layout feedback (`grid_width`) and the cell springs.
+fn resize(runtime: &mut Runtime<AppState>, width: f32) {
+    runtime.set_viewport((width, app::WINDOW_SIZE.1), 2.0);
+    runtime.update(|_, tx| tx.instant());
+    for _ in 0..30 {
+        runtime.frame(1.0 / 60.0);
+    }
+}
+
+fn items(count: usize) -> Vec<GifResult> {
+    (0..count)
+        .map(|index| item(&format!("i{index}"), &format!("Item {index}")))
+        .collect()
+}
+
 #[test]
-fn the_grid_computes_columns_from_the_width() {
-    assert_eq!(grid::columns(1040.0), 4);
-    assert_eq!(grid::columns(500.0), 1);
-    assert!(grid::columns(1300.0) > 4);
-    assert_eq!(grid::columns(1300.0), 5);
+fn cells_are_8_apart_with_media_4_inside_an_8_rounded_box() {
+    let mut runtime = runtime(state_with(items(6)));
+    resize(&mut runtime, app::WINDOW_SIZE.0);
+    let columns = grid::columns(app::WINDOW_SIZE.0);
+    let first = rect(&runtime, "box-cell-i0");
+    let next = rect(&runtime, "box-cell-i1");
+    let cell = rect(&runtime, "cell-i0");
+    let below = rect(&runtime, &format!("box-cell-i{columns}"));
+
+    assert_eq!(next[0] - (first[0] + first[2]), 8.0, "8 between columns");
+    assert_eq!(
+        below[1] - (cell[1] + cell[3]),
+        8.0,
+        "8 from a caption to the next row"
+    );
+    assert_eq!(element(&runtime, "box-cell-i0").radius, 8.0);
+    assert_eq!(grid::BOX_PADDING, 4.0, "the media sits 4 inside the box");
+}
+
+#[test]
+fn the_default_window_shows_four_columns() {
+    assert_eq!(grid::columns(app::WINDOW_SIZE.0), 4);
+}
+
+#[test]
+fn a_column_is_added_exactly_when_one_more_minimum_cell_fits() {
+    for columns in 1..8 {
+        let fits = 2.0 * grid::INSET
+            + columns as f32 * grid::MIN_SIDE
+            + (columns - 1) as f32 * grid::GUTTER;
+        assert_eq!(grid::columns(fits), columns, "{columns} fit at {fits}");
+        assert_eq!(
+            grid::columns(fits - 1.0),
+            (columns - 1).max(1),
+            "one point narrower drops a column"
+        );
+    }
+}
+
+#[test]
+fn square_cells_stretch_to_fill_the_row_between_the_insets() {
+    let mut runtime = runtime(state_with(items(10)));
+    for width in [app::WINDOW_SIZE.0, app::WINDOW_SIZE.0 + 200.0] {
+        resize(&mut runtime, width);
+        let columns = grid::columns(width);
+        let first = rect(&runtime, "box-cell-i0");
+        let last = rect(&runtime, &format!("box-cell-i{}", columns - 1));
+        let below = rect(&runtime, &format!("box-cell-i{columns}"));
+
+        assert_eq!(first[2], first[3], "{width}: the box is square");
+        assert!(
+            (first[0] - grid::INSET).abs() < 0.5,
+            "{width}: left edge {first:?}"
+        );
+        assert!(
+            (last[0] + last[2] - (width - grid::INSET)).abs() < 0.5,
+            "{width}: the row ends at the right inset: {last:?}"
+        );
+        assert!(
+            (below[0] - first[0]).abs() < 0.5,
+            "{width}: {columns} columns, then the next row"
+        );
+    }
+    let narrow = grid::side(app::WINDOW_SIZE.0);
+    let wide = grid::side(app::WINDOW_SIZE.0 + 200.0);
+    assert_eq!(
+        grid::columns(app::WINDOW_SIZE.0),
+        grid::columns(app::WINDOW_SIZE.0 + 200.0),
+        "the setup keeps the column count"
+    );
+    assert!(
+        wide > narrow,
+        "widening grows every cell: {narrow} -> {wide}"
+    );
+}
+
+#[test]
+fn rows_are_spaced_by_the_width_dependent_row_height() {
+    let mut runtime = runtime(state_with(items(12)));
+    for width in [app::WINDOW_SIZE.0, app::WINDOW_SIZE.0 + 200.0] {
+        resize(&mut runtime, width);
+        let columns = grid::columns(width);
+        let first = rect(&runtime, "box-cell-i0");
+        let below = rect(&runtime, &format!("box-cell-i{columns}"));
+        assert!(
+            (below[1] - first[1] - media::row_height(runtime.state.grid_width)).abs() < 0.5,
+            "{width}: rows {first:?} and {below:?}"
+        );
+    }
+}
+
+#[test]
+fn the_grid_starts_below_the_divider_and_lines_up_with_the_search_text() {
+    let runtime = runtime(state_with(items(2)));
+    let divider = rect(&runtime, "header-divider");
+    let first = rect(&runtime, "box-cell-i0");
+    let search = element(&runtime, "search");
+
+    assert!(
+        (first[1] - (divider[1] + divider[3] + grid::TOP)).abs() < 0.5,
+        "the first row starts {} below the divider: {first:?} vs {divider:?}",
+        grid::TOP
+    );
+    assert!(
+        (search.rect[0] + search.inset[0] - grid::INSET).abs() < 0.5,
+        "the search text starts at the inset: {:?} {:?}",
+        search.rect,
+        search.inset
+    );
+    assert!((first[0] - grid::INSET).abs() < 0.5);
+}
+
+#[test]
+fn the_search_box_has_no_fill_or_border_and_a_divider_spans_the_window() {
+    let runtime = runtime(state_with(vec![]));
+    let search = element(&runtime, "search");
+    assert_eq!(search.fill.a, 0.0, "no fill: {:?}", search.fill);
+    assert_eq!(search.border_color, None, "no border");
+
+    let divider = element(&runtime, "header-divider");
+    assert_eq!(divider.fill, runtime.state.config.colors.border);
+    assert_eq!(divider.rect[3], 1.0);
+    assert_eq!(
+        (divider.rect[0], divider.rect[2]),
+        (0.0, app::WINDOW_SIZE.0)
+    );
+    let header = rect(&runtime, "header");
+    assert!(
+        (divider.rect[1] - (header[1] + header[3])).abs() < 0.5,
+        "the divider sits under the header"
+    );
+}
+
+#[test]
+fn the_caption_sits_under_the_box_with_the_name_left_and_the_size_right() {
+    let mut sized = item(
+        "a",
+        "A long name that will not fit inside one cell caption line",
+    );
+    sized.copy.size = Some(421_888);
+    let runtime = runtime(state_with(vec![sized.clone(), item("b", "No size")]));
+    let media_box = rect(&runtime, "box-cell-a");
+    let name = element(&runtime, "name-cell-a");
+    let size = element(&runtime, "size-cell-a");
+
+    assert_eq!(name.text.as_deref(), Some(sized.title.as_str()));
+    assert_eq!(size.text, Some(grid::file_size(421_888)));
+    assert_eq!(size.text_color, Some(runtime.state.config.colors.muted));
+    for part in [&name, &size] {
+        assert!(
+            part.rect[1] >= media_box[1] + media_box[3],
+            "the caption is below the box: {:?} vs {media_box:?}",
+            part.rect
+        );
+    }
+    assert!(
+        (name.rect[0] - media_box[0]).abs() < 0.5,
+        "the name starts at the left"
+    );
+    assert!(
+        (size.rect[0] + size.rect[2] - (media_box[0] + media_box[2])).abs() < 0.5,
+        "the size ends at the right"
+    );
+    assert!(
+        name.rect[0] + name.rect[2] <= size.rect[0],
+        "the long name is truncated before the size"
+    );
+    assert!(
+        runtime.find("size-cell-b").is_none(),
+        "no size text when none was reported"
+    );
+}
+
+#[test]
+fn the_back_button_shows_only_in_search_mode_left_of_the_search_box() {
+    let home = runtime(state_with(vec![item("a", "Cat")]));
+    assert!(
+        home.find("back").is_none(),
+        "no back button on the home screen"
+    );
+
+    let mut state = state_with(vec![item("r", "Result")]);
+    state.mode = Mode::Search;
+    state.query = TextEdit::new("cats");
+    state.search_query = "cats".to_string();
+    let search = runtime(state);
+    let back = rect(&search, "back");
+    let field = rect(&search, "search");
+    assert!(back[0] + back[2] <= field[0], "left of the search box");
+    let centre = |r: [f32; 4]| r[1] + r[3] / 2.0;
+    assert!((centre(back) - centre(field)).abs() < 1.0, "same row");
+    let search_field = element(&search, "search");
+    let arrow = search
+        .elements()
+        .into_iter()
+        .find(|element| element.text.as_deref() == Some("←"))
+        .expect("the back arrow");
+    assert_eq!(
+        arrow.rect[1],
+        search_field.rect[1] + search_field.inset[1],
+        "the arrow's line box starts with the search text's, so they share a baseline"
+    );
+}
+
+#[test]
+fn the_back_button_does_what_escape_does_on_the_search_grid() {
+    let seed = || {
+        let mut state = state_with(vec![item("r", "Result")]);
+        state.mode = Mode::Search;
+        state.query = TextEdit::new("cats");
+        state.search_query = "cats".to_string();
+        state.has_next = true;
+        runtime(state)
+    };
+
+    let mut by_escape = seed();
+    click(&mut by_escape, "cell-r");
+    key(&mut by_escape, Key::Escape, Mods::default());
+
+    let mut by_back = seed();
+    click(&mut by_back, "back");
+
+    for runtime in [&by_escape, &by_back] {
+        assert_eq!(runtime.state.mode, Mode::Home);
+        assert_eq!(runtime.state.query.text, "");
+        assert!(!runtime.state.quit_requested);
+    }
+    assert!(
+        by_back.find("cell-r").is_none(),
+        "the search results are gone"
+    );
+    assert_eq!(by_back.state.items, by_escape.state.items);
+    assert_eq!(by_back.state.search_query, by_escape.state.search_query);
+    assert_eq!(by_back.state.has_next, by_escape.state.has_next);
+    assert_eq!(
+        by_back.presented_focus_key(),
+        by_escape.presented_focus_key()
+    );
+    assert!(
+        by_back.find("back").is_none(),
+        "the home screen hides it again"
+    );
 }
 
 #[test]
@@ -119,8 +386,9 @@ fn the_grid_renders_one_cell_per_item() {
     for key in ["cell-a", "cell-b", "cell-c"] {
         assert!(runtime.find(key).is_some(), "{key} rendered");
     }
-    let [_, _, width, height] = runtime.presented("cell-a").unwrap().0;
-    assert_eq!((width, height), (grid::CELL_WIDTH, grid::CELL_HEIGHT));
+    let [_, _, width, height] = rect(&runtime, "box-cell-a");
+    let side = grid::side(runtime.state.grid_width);
+    assert_eq!((width, height), (side, side));
 }
 
 #[test]
@@ -308,13 +576,28 @@ fn the_footer_follows_a_rebind_of_every_action() {
     state.open_import();
     let import = runtime(state);
     let hints = footer_text(&import);
+    let keybinds = &import.state.config.keybinds;
+    let applies = [
+        Action::MoveLeft,
+        Action::MoveDown,
+        Action::MoveUp,
+        Action::MoveRight,
+        Action::Delete,
+        Action::Quit,
+    ];
     assert_eq!(
         hints.matches('[').count(),
-        1,
-        "the import footer lists only quit: {hints:?}"
+        applies.len(),
+        "the import footer lists move, remove and back only: {hints:?}"
     );
-    let quit = import.state.config.keybinds.get(Action::Quit)[0].render();
-    assert!(hints.contains(&format!("[{quit}]")), "{hints:?}");
+    for action in applies {
+        let combo = keybinds.get(action)[0].render();
+        assert!(
+            hints.contains(&format!("[{combo}]")),
+            "{} follows the config on the import screen: {hints:?}",
+            action.name()
+        );
+    }
 }
 
 #[test]
@@ -333,6 +616,7 @@ fn the_home_footer_brackets_every_binding() {
         Action::CopyImage,
         Action::CopyImageOnce,
         Action::Delete,
+        Action::Rename,
         Action::Import,
         Action::FocusSearch,
         Action::Quit,
@@ -440,19 +724,34 @@ fn the_selected_cell_gets_the_accent_border() {
     let runtime = runtime(state);
     let accent = runtime.state.config.colors.accent;
 
-    let selected = runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("cell-b"))
-        .expect("selected cell");
-    let other = runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("cell-a"))
-        .expect("other cell");
+    let selected = element(&runtime, "ring-cell-b");
+    let other = element(&runtime, "box-cell-a");
 
     assert_eq!(selected.border_color, Some(accent));
     assert_eq!(other.border_color, None);
+    assert!(
+        runtime.find("ring-cell-a").is_none(),
+        "no ring when unselected"
+    );
+
+    // The ring sits just outside the box, so it never covers the 4 px padding round the media.
+    let media_box = rect(&runtime, "box-cell-b");
+    let ring = rect(&runtime, "ring-cell-b");
+    assert_eq!(
+        ring,
+        [
+            media_box[0] - grid::RING,
+            media_box[1] - grid::RING,
+            media_box[2] + 2.0 * grid::RING,
+            media_box[3] + 2.0 * grid::RING
+        ],
+        "the ring wraps the box from outside"
+    );
+    assert_eq!(
+        element(&runtime, "cell-b").border_color,
+        None,
+        "the caption is outside the border"
+    );
 }
 
 #[test]

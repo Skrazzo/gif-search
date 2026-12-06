@@ -110,7 +110,7 @@ Key rules:
   startup after frame 1), menus, global shortcuts, multiple windows, and app lifetime
   options. Read `crates/rune/README.md` before reaching for these.
 - Keep window geometry in one exported constant (`app::WINDOW_SIZE` here); `main` and every
-  test's `Runtime::new` use it, never a repeated `(1040.0, 720.0)` literal.
+  test's `Runtime::new` use it, never a repeated `(1056.0, 720.0)` literal.
 - If you need a GPL-free set of ready-made controls, add `rune-kit` (buttons, inputs,
   markdown, virtual lists). Its `Kit`/`Button` components are themable.
 
@@ -165,6 +165,11 @@ Taffy 0.15 Flexbox + CSS Grid. Every element defaults to `display: flex`,
   and `crates/rune/README.md` for the exact element calls before writing image code.
 - Off-thread work: `rune::Latest<T>` (debounced latest-wins requests, e.g. search),
   `rune::task::spawn`, `rune::task::serve`. Never block `view`.
+- This repo's own background work (media file reads, the startup optimisation) is a plain
+  `std::thread::spawn` that calls the app's `rune::Waker` (`Arc<dyn Fn() + Send + Sync>`, from
+  `AppSpec::setup`; `Media::waker()` hands it out) when done. Without the wake, an idle app runs
+  no frame and `poll` never sees the result. `poll` drains it with `mpsc::Receiver::try_recv` and
+  applies it on the UI thread, so only the UI thread writes the manifest.
 
 ## Motion
 
@@ -180,21 +185,21 @@ Taffy 0.15 Flexbox + CSS Grid. Every element defaults to `display: flex`,
 is a one-shot transition between `.rotate` values and **cannot loop**. A forever-turning element
 uses `.looping(rune::LoopSpec::rotation(period))` instead: the renderer adds `phase * TAU` each
 period on the shared clock, so `ElementInfo.loop_phase` is `Some(..)` and advances every frame
-(asserted in `tests/ui_images.rs`). It is renderer-owned, so it stops when the element is not
-drawn. There is no arc primitive: draw a semi-circle with
-`canvas_with(|[w, h], _| Shape::new().stroke(points, width, color))`, sampling the angle into a
-polyline. Grid spinners are keyed `spinner-<cell key>` so the `cell-` test filters ignore them.
+. It is renderer-owned, so it stops when the element is not drawn. There is no arc primitive:
+an arc is a `canvas_with(|[w, h], _| Shape::new().stroke(points, width, color))` polyline. The
+app no longer has a spinner: the old one drew a half ring on purpose, which read as a broken
+semi-circle in the real app, so pending cells now show the text `Loading...`
+(`grid::loading_key`, `loading-<cell key>`, ignored by the `cell-` test filters).
 
 ### Off-screen animations (verified, phase 4)
 
 Rune advances loops and motion only while the renderer draws the element, so an off-screen
 element does not keep the frame clock busy even if it is still in the tree. Measured headlessly:
-a visible pending cell's spinner sets `Runtime::animating`; after scrolling the animated selected
-cell out of a 200-file library and settling, `animating` is false and `stats.commits` stays flat
+the animated selected cell sets `Runtime::animating`; after scrolling it
+out of a 200-file library and settling, `animating` is false and `stats.commits` stays flat
 across 30 idle frames (`tests/ui_media.rs`, `scrolled_away_animations_stop_and_idle_frames_do_not_commit`).
 No app-side pause timer is needed. The media window (`requested()`) is still the guard against
-*requesting* off-screen decodes; a deliberately off-screen spinner does not animate, but it is
-wasted tree work, so keep building spinners only for on-screen cells.
+*requesting* off-screen decodes, and `Loading...` is built only for on-screen cells.
 
 ## Verifying UI work (do this before claiming done)
 
@@ -204,7 +209,7 @@ Debug builds expose a headless CLI on the built binary:
 cargo build
 B=target/debug/gif-search
 $B --list-scenes
-$B --snap /tmp/ui.png --size 1040x720 --settle          # render to PNG
+$B --snap /tmp/ui.png --size 1056x720 --settle          # render to PNG
 $B --tree /tmp/tree.json --settle                       # element/layout/a11y tree
 $B --script script.json --frames 24 --every 3 --strip /tmp/strip.png
 ```
@@ -222,7 +227,7 @@ Headless integration tests need no display server:
 ```rust
 use rune::{Env, Runtime};
 
-let mut rt = Runtime::new(State::default(), view, (1040.0, 720.0),
+let mut rt = Runtime::new(State::default(), view, (1056.0, 720.0),
     Env { system_dark: true, scale: 2.0 });
 rt.frame(0.0);
 let (x, y) = rt.find("search").unwrap();
@@ -246,7 +251,7 @@ The dependency block at the top of this file compiles as written at that rev (20
 ```rust
 rune::run(AppSpec::<AppState> {
     scenes: &[("default", |_| {})],           // &[(&str, fn(&mut S))]
-    ..AppSpec::new("gif-search", (1040.0, 720.0), AppState::default, app::view)
+    ..AppSpec::new("gif-search", (1056.0, 720.0), AppState::default, app::view)
 });
 ```
 
@@ -255,8 +260,8 @@ is present automatically in debug builds. Verified commands on our binary:
 
 ```sh
 target/debug/gif-search --list-scenes
-target/debug/gif-search --snap /tmp/p1.png --size 1040x720 --settle
-target/debug/gif-search --tree /tmp/p1-tree.json --size 1040x720 --settle
+target/debug/gif-search --snap /tmp/p1.png --size 1056x720 --settle
+target/debug/gif-search --tree /tmp/p1-tree.json --size 1056x720 --settle
 ```
 
 `--tree` writes JSON with `elements` (key, role, text, rect, …) plus the accessibility tree.
@@ -265,7 +270,7 @@ Headless `Runtime` for tests (needs a `src/lib.rs` so integration tests can impo
 
 ```rust
 use rune::{Env, Runtime};
-let mut rt = Runtime::new(AppState::default(), view, (1040.0, 720.0), Env::new(true, 2.0));
+let mut rt = Runtime::new(AppState::default(), view, (1056.0, 720.0), Env::new(true, 2.0));
 rt.frame(0.0);
 assert!(rt.find("search").is_some());
 let hint = rt.elements().into_iter()
@@ -332,15 +337,13 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   animated GIFs, so headless snaps may still show the placeholder before the decode worker
   finishes. Size and scale are part of the content key, so the view and a test must pass the
   **same** size and scale to share one decode. This repo exposes one entry point per use:
-  `media.local_image(path, scale)` at `grid::IMAGE_POINT_SIZE` for grid cells and
-  `media.preview_image(path, scale)` at `import::PREVIEW_IMAGE` for import previews, so a
-  preview never decodes at cell size (`a_preview_is_decoded_at_the_size_it_is_drawn`).
+  `media.local_image(path, size_pt, scale)` at `grid::image_side(state.grid_width)` for grid cells
+  (home, search and import share one grid, so there is no second size).
 - Paint with `el().size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill)`. Size the element to
   the source aspect ratio yourself (`fit`), then `rt.presented(key)` asserts the real ratio;
   `SurfaceFit::Fit` letterboxes inside an element rect and hides the painted ratio. Grid cells do
-  the opposite on purpose: always the fixed `grid::image_box()` with `SurfaceFit::Fit`, so a
-  pending and a decoded image occupy the same rect and never jump from crop to contain. Import
-  previews still size to the source ratio with `Fill`. `ElementInfo` has no fit-mode field, so
+  the opposite on purpose: always the full `grid::image_side(width)` square with `SurfaceFit::Fit`, so a
+  pending and a decoded image occupy the same rect and never jump from crop to contain. `ElementInfo` has no fit-mode field, so
   `tests/ui_images.rs` guards the grid's `Fit` by scanning `src/ui/grid.rs`.
 - Readiness: `Image::size()` is `None` while pending and on error; `is_ready()` is true for both
   a successful decode and a failed one, so check `error().is_none()` as well. `wait()` blocks in
@@ -355,8 +358,8 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - Keep a `pixels_fit(image.pixels(), ..)` element in the tree while an image is pending **only**
   if no handle is retained: its Pixels keep the decode alive, and a pending image that paints
   nothing and is dropped restarts forever. With the retained decode LRU in `media.rs` the cell
-  instead paints a spinner until `Image::is_ready()`, and `poll` calls
-  `Media::take_decodes_landed()` so the view re-runs and swaps the spinner for the image.
+  instead shows `Loading...` until `Image::is_ready()`, and `poll` calls
+  `Media::take_decodes_landed()` so the view re-runs and swaps the text for the image.
 - `rt.presented(key)` samples the animated spring, so after a pending→ready size change it reads
   an in-between rect for several frames. Either call `rt.update(|_, tx| tx.instant())` before
   the commit (works in tests) or advance until settled. The manual `--snap` needs
@@ -368,7 +371,7 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   but every animated handle starts a decode of the GIF's frames (`ImageCache::file` and
   `ImageCache::load` decode every frame at full resolution); 200 attached cells stall the cache
   workers even though the extras are off screen.
-  Build all cells but pass `None` (title fallback) outside the window.
+  Build all cells but pass `None` (empty box; the caption still names it) outside the window.
 - Track the scroll offset through `.on_layout` on the **content** (`grid-cells`) and the
   viewport (`grid`): the content's window `rect[1]` moves by the scroll, so
   `scroll_y = (grid_top - content_y).max(0.0)`. `on_layout` dirties the view, unlike
@@ -416,8 +419,8 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - Bounded maps use `Fifo` in `media.rs` (oldest inserted is evicted). Clearing the whole map
   at a limit drops every visible handle and makes the cells blink.
 - Animated local decodes and remote thumbnails live in a separate LRU of `Image` handles keyed
-  by path/URL and decoded pixel size (`ceil(size_pt * scale)`, as Rune keys it, so a grid cell
-  and a preview of one file never collide), bounded to `DECODE_BUDGET_BYTES` (128 MiB) by `Image::decoded_bytes()`.
+  by path/URL and decoded pixel size (`ceil(size_pt * scale)`, as Rune keys it, so one file drawn
+  at two sizes never collides), bounded to `DECODE_BUDGET_BYTES` (128 MiB) by `Image::decoded_bytes()`.
   Eviction drops the least recently used handle the last view did not request.
   `Media::decodes()` counts fresh decodes only, so
   scrolling away and back must leave it unchanged. A changed file `Stamp` removes the stale handle
@@ -437,7 +440,7 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - `take_decodes_landed` detects a landing by `Image::id()`: a retained handle (animated or still)
   ready now that was not ready on the last call. Never compare a count of ready handles: a sweep
   that evicts one ready handle while another lands leaves the count unchanged, and that cell
-  keeps its spinner until some other event repaints
+  keeps `Loading...` until some other event repaints
   (`a_decode_landing_in_the_sweep_that_evicts_another_still_repaints`).
 - `tests/single_media_path.rs` scans `src/**/*.rs` and fails on `ImageCache::`, `.file(`,
   `.file_scaled`, `cache.load(`, `.load_scaled` and `on_scroll_offset` outside
@@ -453,8 +456,15 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   one frame it is a blend of the old and new roles (and `tx.instant()` did not settle it in
   our test). Advance ~20 frames and compare channels with a small tolerance, or assert the
   colour is nearer the target role than the old one; exact `assert_eq!` fails mid-spring.
-- The cell border is `border(2.0, if armed { danger } else { accent })`; `border_color` is
-  `None` when the width is zero, so an unselected, unarmed cell has no colour to assert.
+- **`.border(..)` paints inside the element and takes no layout room**, so a 2 px border on a
+  box with 4 px padding leaves only 2 px visibly clear round the content even though the tree
+  still reports a 4 px inset. The cell's selection (accent) or armed (danger) colour is therefore
+  a separate ring element, `grid::ring_key` (`ring-<cell key>`): `.absolute(-RING, -RING)` inside
+  the box (absolute positions are relative to the parent's padding box, whose origin is the
+  box's own corner when the box has no layout border), sized `side + 2 * RING`, radius
+  `RADIUS + RING`, `border(RING, colour)`. It exists only while selected or armed; assert its
+  `border_color`, and `find(ring_key).is_none()` for other cells. `El::outline` would draw the
+  same ring but is not in `ElementInfo`, so it could not be tested.
 
 ## File drops (verified, phase 3; import is drop-only in phase 4)
 
@@ -478,12 +488,26 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - Import is drag-and-drop only.
 - There is no `checkbox` element: use `el().role("checkbox").label(..).checked(bool)
   .focusable(true).on_press(|s| s.flag = !s.flag)` and draw the box yourself. `ElementInfo`
-  has no `checked` field, so assert the app flag, not the tree.
+  has no `checked` field, so assert the app flag, not the tree. The check mark is a
+  `canvas_with` polyline (`import::check_points`) in `background` over the `accent` box, keyed
+  `import-compress-check` and built only while checked.
+- One grid for every screen: `grid::view` shows `AppState::visible_items()`, which is the import
+  queue (`import_items`, `GifResult`s with the path as id and the file's size) in `Mode::Import`.
+  While importing, `selected` is the queue's selection; `open_import` parks the results selection
+  in `import_return_selected` and `leave_import` restores it. The import viewport is keyed
+  `grid::viewport_key(Mode::Import)` (`import-grid`, content `import-grid-cells`) so Rune never
+  carries the results grid's scroll into it; the scroll fields (`scroll_y`, `grid_viewport_h`)
+  are shared, since only one grid is on screen.
+- A bar that fills a fraction of a flexible track: two children with `.grow(fraction)` and
+  `.grow(1.0 - fraction)` (flex basis 0 splits the width in that ratio). Its presented width
+  springs, so a test snaps with `tx.instant()` before reading it.
 
 ## Escape and quitting (verified)
 
 - Escape while a text field is focused must be handled with `.on_input_key(|s, ev, tx| …)`;
-  root `on_key` is skipped for focused fields.
+  a focused field keeps Escape, Enter and plain keys from the root `on_key`. Ctrl chords it does
+  not edit with **do** reach the root `on_key`, so grid-only bindings (delete, rename, import)
+  return early while `state.query.focused` (verified by `delete_does_not_fire_while_the_search_field_has_focus`).
 - Escape on the grid: handle it in the root/app `on_key` (before movement matching), set a
   test-visible `quit_requested` flag, then `tx.quit()`.
 - `Tx::quit()` is process-global; asserting a state flag is the practical Runtime test.
@@ -494,8 +518,8 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   scroll viewport works. `rt.presented_focus_key()` confirms it. `.autofocus()` alone did
   **not** focus a `text_input` in the headless Runtime; apply initial focus from `poll`
   (`tx.focus("search", false)` once). A "focus search" binding handled in the root `on_key`
-  calls `tx.focus("search", true)`; root keys are only routed while the field is not focused,
-  so the same key typed in the field stays text.
+  calls `tx.focus("search", true)`; plain keys typed in the focused field stay text and never
+  reach the root `on_key`.
 - **A field's model focus beats `tx.focus` in the same change.** Rune's focus pass takes a
   field whose `TextEdit::focused` is true ("newly requested") over a `Tx::focus` request, and
   when nothing else wins it keeps any model-focused field focused. Clearing the claim
@@ -539,9 +563,17 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Shell layout and key routing (verified)
 
-- Grid: `row().w_full().flex_wrap().gap(6.0).padding(8.0)` with fixed `.size(250.0, 190.0)`
-  children gives the responsive columns; measure the real content width with
+- Grid: `row().w_full().flex_wrap().gap(GUTTER).px(INSET)` with children sized explicitly from
+  the measured width (`grid::side(state.grid_width)`, square boxes that stretch to fill the row)
+  gives the responsive columns; measure the real content width with
   `.on_layout(|s: &mut S, [x, y, w, h]| s.grid_width = w)`. There is no viewport size on `Cx`.
+  Flex cannot keep a wrapped child square, so compute the side; the first commit uses the default
+  `grid_width` and the layout callback re-runs the view once.
+- Per-side padding exists: `.px`, `.py`, `.pt`, `.pb`, `.pl` (and `.ml`/`.mr`). A `text_input`
+  draws no fill or border of its own; `ElementInfo.inset` (padding + border, `[l, t, r, b]`) is
+  where its text starts, so `rect[0] + inset[0]` is the text inset a test can assert.
+- Headless resize: `rt.set_viewport((w, h), scale)`, then `rt.update(|_, tx| tx.instant())` and
+  a few frames so `grid_width` and the springs settle.
 - Selection keys: put `.on_key(app::on_key)` on the root `col()`; Rune **skips descendant
   `on_key` while a text field has focus**, so typing `h`/`j`/`k`/`l` never moves the grid.
   For the no-focus case set `AppSpec.on_key` / `Runtime.on_key` too. Handlers run only for
@@ -590,6 +622,15 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - `.autofocus()` on the input (or primary button) pulls focus into the modal; otherwise an
   app-level key handler can still see keys.
 - Text field submit: `.on_submit(|s: &mut S, _tx| { let value = edit(s).text.clone(); … })`.
+- `Modal::dismissable()` lets Escape/outside click send `ModalAction::Secondary` without a second
+  button (the rename modal). The API-key and error modals are never dismissable.
+- A modal over a screen (rename over home) is a child of that screen's root; `modal_trap`/`modal`
+  makes the screen inert. The root `on_key` still returns early while `state.modal` is set,
+  because the next point lets chords through.
+- **A focused text field passes chords it does not edit with (e.g. `Ctrl+R`, `Ctrl+D`) on to the
+  app-level `on_key`** (`Runtime.on_key` / `AppSpec.on_key`): letters and Enter stay in the
+  field, but a Ctrl chord does not. A binding that must not fire while typing checks the field's
+  model (`state.query.focused`) itself.
 - Clippy `-D warnings` rejects `Rc<dyn Fn(&mut S, ModalAction)>` fields as `type_complexity`;
   give it a `type ActionHandler<S> = Rc<dyn Fn(…)>` alias.
 

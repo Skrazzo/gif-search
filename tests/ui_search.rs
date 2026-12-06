@@ -475,7 +475,7 @@ fn a_new_search_resets_the_scroll_to_the_top() {
     runtime.poll = Some(app::poll);
     runtime.frame(0.0);
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height());
+        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height(app::WINDOW_SIZE.0));
     });
     for _ in 0..4 {
         frame(&mut runtime);
@@ -506,13 +506,13 @@ fn a_new_search_resets_the_scroll_to_the_top() {
 }
 
 #[test]
-fn the_search_footer_hides_delete_and_import() {
+fn the_search_footer_hides_delete_rename_and_import() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = search_with_library(dir.path(), vec![item("remote")]);
     let hints = footer_text(&runtime);
     let keybinds = &runtime.state.config.keybinds;
 
-    for action in [Action::Delete, Action::Import] {
+    for action in [Action::Delete, Action::Rename, Action::Import] {
         let combo = keybinds.get(action)[0].render();
         assert!(
             !hints.contains(&format!("[{combo}]")),
@@ -563,7 +563,7 @@ fn escape_on_klipy_results_returns_to_the_home_library() {
     let mut runtime = search_with_library(dir.path(), results);
     assert_eq!(runtime.presented_focus_key().as_deref(), Some("cell-r000"));
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height());
+        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height(app::WINDOW_SIZE.0));
     });
     for _ in 0..4 {
         frame(&mut runtime);

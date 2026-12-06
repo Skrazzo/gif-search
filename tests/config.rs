@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use gif_search::config::{Config, ConfigError, DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE};
-use gif_search::keybinds::{self, Action, Combo};
+use gif_search::keybinds::{self, Action, Combo, Keybinds};
 use gif_search::theme::palette;
 use tempfile::TempDir;
 
@@ -206,4 +206,19 @@ fn two_loads_in_a_row_are_stable() {
     assert_eq!(first, second);
     assert_eq!(after_first, after_second, "second load rewrote the file");
     assert_eq!(after_second.matches("per_page").count(), 1);
+}
+
+#[test]
+fn a_config_without_the_rename_binding_gets_its_default_filled_in() {
+    let (_dir, path) = fixture("[keybinds]\ncopy = \"ctrl+k\"\n");
+
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+
+    assert_eq!(
+        config.keybinds.get(Action::Rename),
+        Keybinds::default().get(Action::Rename)
+    );
+    let reloaded = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(reloaded, config, "the filled-in binding is written back");
+    assert!(read(&path).contains(&format!("{} = ", Action::Rename.name())));
 }

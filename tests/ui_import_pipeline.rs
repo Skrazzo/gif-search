@@ -1,9 +1,10 @@
 //! Import pipeline: one file per tick, copies only, compression and WebP rules, skips.
 
-use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use gif_search::app::{
@@ -27,8 +28,8 @@ impl GifSource for FakeSource {
 
 #[derive(Default)]
 struct FakeRunner {
-    calls: RefCell<Vec<(String, Vec<String>)>>,
-    fail: Cell<bool>,
+    calls: Mutex<Vec<(String, Vec<String>)>>,
+    fail: AtomicBool,
     webp: Vec<u8>,
     gif: Vec<u8>,
 }
@@ -36,15 +37,15 @@ struct FakeRunner {
 impl FakeRunner {
     fn with_outputs() -> Self {
         Self {
-            calls: RefCell::new(Vec::new()),
-            fail: Cell::new(false),
+            calls: Mutex::new(Vec::new()),
+            fail: AtomicBool::new(false),
             webp: fs::read(fixture("still.webp")).unwrap(),
             gif: fs::read(fixture("square.gif")).unwrap(),
         }
     }
 
     fn calls(&self) -> usize {
-        self.calls.borrow().len()
+        self.calls.lock().unwrap().len()
     }
 }
 
@@ -57,9 +58,10 @@ impl CommandRunner for FakeRunner {
         _timeout: Duration,
     ) -> Result<(), CommandError> {
         self.calls
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push((program.to_string(), args.to_vec()));
-        if self.fail.get() {
+        if self.fail.load(Ordering::SeqCst) {
             return Err(CommandError::Failed {
                 program: program.to_string(),
                 status: 1,
@@ -96,7 +98,7 @@ fn requirements() -> RequirementsEnv {
     }
 }
 
-fn start(dir: &Path, runner: Rc<FakeRunner>) -> AppState {
+fn start(dir: &Path, runner: Arc<FakeRunner>) -> AppState {
     let config = dir.join("config.toml");
     fs::write(&config, "api_key = \"test-key\"\n").unwrap();
     let home = dir.to_string_lossy().into_owned();
@@ -104,7 +106,7 @@ fn start(dir: &Path, runner: Rc<FakeRunner>) -> AppState {
     let requirements = requirements();
     let source: Rc<dyn GifSource> = Rc::new(FakeSource);
     let library = Library::open(dir.join("library")).unwrap();
-    let runner: Rc<dyn CommandRunner> = runner;
+    let runner: Arc<dyn CommandRunner + Send + Sync> = runner;
 
     app::start(StartOptions {
         config_path: &config,
@@ -186,7 +188,7 @@ fn a_small_gif_is_copied_byte_for_byte_without_magick() {
     fs::create_dir_all(&files).unwrap();
     let gif = files.join("small.gif");
     fs::copy(fixture("square.gif"), &gif).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner.clone()));
     open_import(&mut runtime);
     queue(&mut runtime, &[gif.clone()]);
@@ -209,7 +211,7 @@ fn a_large_gif_is_compressed_once_and_the_result_is_imported() {
     let mut bytes = fs::read(fixture("square.gif")).unwrap();
     bytes.resize(MAX_GIF_BYTES as usize + 1, 0);
     fs::write(&gif, &bytes).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let compressed = runner.gif.clone();
     let mut runtime = render(start(dir.path(), runner.clone()));
     open_import(&mut runtime);
@@ -237,7 +239,7 @@ fn a_large_gif_without_compress_is_copied_as_is() {
     let mut bytes = fs::read(fixture("square.gif")).unwrap();
     bytes.resize(MAX_GIF_BYTES as usize + 1, 0);
     fs::write(&gif, &bytes).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner.clone()));
     open_import(&mut runtime);
     runtime.update(|state, _| state.import_compress = false);
@@ -258,7 +260,7 @@ fn png_and_jpeg_become_native_size_webp_and_the_originals_stay() {
     let jpeg = files.join("picture.jpg");
     fs::copy(fixture("pixel.png"), &png).unwrap();
     fs::copy(fixture("pixel.jpg"), &jpeg).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let expected = runner.webp.clone();
     let mut runtime = render(start(dir.path(), runner.clone()));
     open_import(&mut runtime);
@@ -267,7 +269,7 @@ fn png_and_jpeg_become_native_size_webp_and_the_originals_stay() {
     run_batch(&mut runtime);
 
     assert_eq!(runner.calls(), 2, "one magick call per picture");
-    for args in runner.calls.borrow().iter().map(|(_, args)| args) {
+    for args in runner.calls.lock().unwrap().iter().map(|(_, args)| args) {
         assert!(args[0].ends_with("[0]"), "only the first frame: {args:?}");
         assert!(!args.iter().any(|arg| arg == "-resize"), "native size");
     }
@@ -289,7 +291,7 @@ fn undecodable_files_are_skipped_and_the_batch_continues() {
     let bad = files.join("bad.gif");
     fs::copy(fixture("square.gif"), &good).unwrap();
     fs::write(&bad, b"definitely not an image").unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner.clone()));
     open_import(&mut runtime);
     queue(&mut runtime, &[bad, good.clone()]);
@@ -313,8 +315,8 @@ fn a_failed_conversion_is_skipped_and_counted() {
     fs::create_dir_all(&files).unwrap();
     let png = files.join("photo.png");
     fs::copy(fixture("pixel.png"), &png).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
-    runner.fail.set(true);
+    let runner = Arc::new(FakeRunner::with_outputs());
+    runner.fail.store(true, Ordering::SeqCst);
     let mut runtime = render(start(dir.path(), runner.clone()));
     open_import(&mut runtime);
     queue(&mut runtime, &[png]);
@@ -345,7 +347,7 @@ fn two_files_with_the_same_name_get_a_numeric_suffix() {
     let second = second_dir.join("cat.gif");
     fs::copy(fixture("square.gif"), &first).unwrap();
     fs::copy(fixture("wide.gif"), &second).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner));
     open_import(&mut runtime);
     queue(&mut runtime, &[first.clone(), second.clone()]);
@@ -384,7 +386,7 @@ fn progress_reports_after_each_file_and_the_footer_paints_it() {
             path
         })
         .collect();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner));
     open_import(&mut runtime);
     queue(&mut runtime, &paths);
@@ -421,7 +423,7 @@ fn a_single_file_batch_finishes_without_stale_progress() {
     fs::create_dir_all(&files).unwrap();
     let gif = files.join("one.gif");
     fs::copy(fixture("square.gif"), &gif).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner));
     open_import(&mut runtime);
     queue(&mut runtime, &[gif]);
@@ -457,7 +459,7 @@ fn originals_keep_their_bytes_and_mtime() {
         .unwrap();
     let gif_bytes = fs::read(&gif).unwrap();
     let png_bytes = fs::read(&png).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner));
     open_import(&mut runtime);
     queue(&mut runtime, &[gif.clone(), png.clone()]);
@@ -491,7 +493,7 @@ fn completion_returns_home_with_the_imported_items_first() {
     let second = files.join("new2.gif");
     fs::copy(fixture("square.gif"), &first).unwrap();
     fs::copy(fixture("square.gif"), &second).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner));
     open_import(&mut runtime);
     queue(&mut runtime, &[first, second]);
@@ -521,7 +523,7 @@ fn the_import_button_starts_the_batch() {
     fs::create_dir_all(&files).unwrap();
     let gif = files.join("one.gif");
     fs::copy(fixture("square.gif"), &gif).unwrap();
-    let runner = Rc::new(FakeRunner::with_outputs());
+    let runner = Arc::new(FakeRunner::with_outputs());
     let mut runtime = render(start(dir.path(), runner));
     open_import(&mut runtime);
     queue(&mut runtime, &[gif]);

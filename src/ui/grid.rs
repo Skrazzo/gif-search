@@ -1,47 +1,63 @@
-//! Responsive results grid: fixed 250×190 cells, 6 px gutters, 8 px padding.
+//! Responsive results grid: square cells that stretch to fill the row, 8 px gutters.
 //!
-//! A cell paints its media through [`crate::ui::media::Media`], which decodes local files and
-//! fetches remote thumbnails only for the visible window. When the file is missing, still
-//! decoding, or undecodable, the cell falls back to its title text.
+//! A cell is a `surface` box holding the media and a caption line under it (name, file size).
+//! The box paints its media through [`crate::ui::media::Media`], which decodes local files and
+//! fetches remote thumbnails only for the visible window; the box stays empty when the file is
+//! missing or undecodable, and the caption still names it.
 
 use rune::tok::type_;
-use rune::{
-    Cursor, El, Image, LoopSpec, ScrollSpec, Shape, SurfaceFit, canvas_with, col, el, row, text,
-};
+use rune::{Cursor, El, Image, ScrollSpec, SurfaceFit, col, el, row, text};
 
-use crate::app::AppState;
+use crate::app::{AppState, Mode};
 use crate::klipy::GifResult;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS};
 use crate::ui::media;
 
-pub const CELL_WIDTH: f32 = 250.0;
-pub const CELL_HEIGHT: f32 = 190.0;
-pub const GUTTER: f32 = 6.0;
-pub const PADDING: f32 = 8.0;
-pub const TITLE_HEIGHT: f32 = 18.0;
-pub const IMAGE_GAP: f32 = 4.0;
+/// The smallest side a cell may have before a column is dropped.
+pub const MIN_SIDE: f32 = 250.0;
+pub const GUTTER: f32 = 8.0;
+/// The grid's left and right inset from the window edge, shared with the header.
+pub const INSET: f32 = 16.0;
+/// The gap between the header divider and the first row.
+pub const TOP: f32 = 8.0;
+/// The box's inner padding around the media.
+pub const BOX_PADDING: f32 = 4.0;
+/// The caption line under the box, and the gap between them.
+pub const CAPTION_HEIGHT: f32 = 18.0;
+pub const CAPTION_GAP: f32 = 4.0;
+/// The selection ring's width. It is drawn outside the box, so it never covers the padding.
+pub const RING: f32 = 2.0;
 
-/// The point size used for every grid image handle, so a test can request the same decode.
-pub const IMAGE_POINT_SIZE: f32 = CELL_WIDTH;
-
-/// The loading spinner's box, stroke and segment count.
-pub const SPINNER_SIZE: f32 = 32.0;
-pub const SPINNER_STROKE: f32 = 3.0;
-pub const SPINNER_SEGMENTS: u32 = 24;
-/// Seconds per spinner turn.
-pub const SPINNER_PERIOD: f64 = 0.9;
-
-/// The largest image box inside a cell, after padding and the title line.
-pub fn image_box() -> (f32, f32) {
-    (
-        CELL_WIDTH - 2.0 * PADDING,
-        CELL_HEIGHT - 2.0 * PADDING - TITLE_HEIGHT - IMAGE_GAP,
-    )
+/// Complete columns of at least [`MIN_SIDE`] that fit in a grid `width` wide (its insets
+/// included).
+pub fn columns(width: f32) -> usize {
+    (((width - 2.0 * INSET + GUTTER) / (MIN_SIDE + GUTTER)).floor() as usize).max(1)
 }
 
-/// Complete columns that fit in `width`: `max(1, floor((width + gutter) / (cell + gutter)))`.
-pub fn columns(width: f32) -> usize {
-    (((width + GUTTER) / (CELL_WIDTH + GUTTER)).floor() as usize).max(1)
+/// A cell box's side: the row split equally between [`columns`], minus the gutters.
+pub fn side(width: f32) -> f32 {
+    let columns = columns(width) as f32;
+    ((width - 2.0 * INSET - (columns - 1.0) * GUTTER) / columns).max(1.0)
+}
+
+/// The square the media is drawn in (and decoded at) inside a box of [`side`].
+pub fn image_side(width: f32) -> f32 {
+    inner(side(width))
+}
+
+/// The media square inside a box `side` wide.
+fn inner(side: f32) -> f32 {
+    (side - 2.0 * BOX_PADDING).max(1.0)
+}
+
+/// A file size as the caption shows it: `412 KB` below 1 MB, `1.2 MB` from there up (1024-based).
+pub fn file_size(bytes: u64) -> String {
+    let kb = (bytes as f64 / 1024.0).round();
+    if kb < 1024.0 {
+        format!("{kb} KB")
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 /// The stable cell key. Library variants of one id need distinct keys, so a known local kind
@@ -53,13 +69,35 @@ pub fn cell_key(item: &GifResult) -> String {
     }
 }
 
-/// The key of the loading spinner shown while a cell's media is on its way. Prefixed so it is
-/// never mistaken for the cell itself by the `cell-` test filters.
-pub fn spinner_key(item: &GifResult) -> String {
-    format!("spinner-{}", cell_key(item))
+/// The key of a cell's box, the part that carries the media and the selection border.
+pub fn box_key(item: &GifResult) -> String {
+    format!("box-{}", cell_key(item))
 }
 
+/// The key of the selection (or delete-armed) ring around a cell's box.
+pub fn ring_key(item: &GifResult) -> String {
+    format!("ring-{}", cell_key(item))
+}
+
+/// The key of the `Loading...` text shown while a cell's media is on its way. Prefixed so it is
+/// never mistaken for the cell itself by the `cell-` test filters.
+pub fn loading_key(item: &GifResult) -> String {
+    format!("loading-{}", cell_key(item))
+}
+
+/// The scroll viewport's key for the grid `mode` shows: the import screen's queue or the
+/// home/search results. Distinct keys keep Rune from carrying one grid's scroll into the other.
+pub fn viewport_key(mode: Mode) -> &'static str {
+    if mode == Mode::Import {
+        "import-grid"
+    } else {
+        "grid"
+    }
+}
+
+/// The grid of [`AppState::visible_items`] for the current mode: home, search or import.
 pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
+    let key = viewport_key(state.mode);
     let items = state.visible_items();
     let columns = columns(state.grid_width);
     let rows = items.len().div_ceil(columns);
@@ -67,17 +105,21 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
         state.grid_viewport_h,
         state.scroll_y,
         rows,
-        media::row_height(),
+        media::row_height(state.grid_width),
     );
+    let side = side(state.grid_width);
+    let image_side = image_side(state.grid_width);
 
     let mut cells = row()
-        .key("grid-cells")
+        .key(format!("{key}-cells"))
         .role("listbox")
         .label("Gifs")
         .w_full()
         .flex_wrap()
         .gap(GUTTER)
-        .padding(PADDING)
+        .px(INSET)
+        .pt(TOP)
+        .pb(GUTTER)
         .on_layout(|state: &mut AppState, rect: [f32; 4]| {
             state.grid_width = rect[2];
             state.scroll_y = (state.grid_top - rect[1]).max(0.0);
@@ -87,8 +129,7 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
         cells = cells.child(
             text(empty.to_string())
                 .font(type_::BODY)
-                .color(colors.muted)
-                .padding(4.0),
+                .color(colors.muted),
         );
     } else {
         for (index, item) in items.iter().enumerate() {
@@ -97,7 +138,7 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
                 .media
                 .as_ref()
                 .filter(|_| on_screen)
-                .and_then(|media| media.image(item, scale, index == state.selected));
+                .and_then(|media| media.image(item, image_side, scale, index == state.selected));
             let pending = on_screen
                 && state
                     .media
@@ -106,14 +147,17 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
             let armed = state.delete_armed.as_ref().is_some_and(|arm| {
                 index == state.selected && arm.id == item.id && Some(arm.kind) == item.kind
             });
-            let mut child = cell(
-                item,
-                index,
-                index == state.selected,
-                armed,
-                colors,
-                image,
-                pending,
+            let border = (index == state.selected || armed).then_some(if armed {
+                colors.danger
+            } else {
+                colors.accent
+            });
+            let mut child = cell(item, side, border, colors, image, pending).on_press(
+                move |state: &mut AppState| {
+                    state.selected = index;
+                    state.delete_armed = None;
+                    state.status = None;
+                },
             );
             if index + 1 == items.len() {
                 child = child.on_visible(|state: &mut AppState, visible, _tx: &mut rune::Tx| {
@@ -127,7 +171,7 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
     }
 
     col()
-        .key("grid")
+        .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -142,120 +186,87 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
         .child(cells)
 }
 
-fn cell(
+/// One grid cell, `side` wide: a `surface` box with the media (or `Loading...` while it is on
+/// its way) and the caption under it. `border` is the selection or danger colour, drawn as a ring
+/// just outside the box only. Any grid in the app builds its cells here and adds its own press handler.
+pub fn cell(
     item: &GifResult,
-    index: usize,
-    selected: bool,
-    armed: bool,
+    side: f32,
+    border: Option<rune::Color>,
     colors: Palette,
     image: Option<Image>,
     pending: bool,
 ) -> El {
-    let content = match image {
-        Some(image) if image.error().is_none() => {
-            let media = if image.is_ready() {
-                let (width, height) = image_box();
-                el().key(format!("{}-image", cell_key(item)))
-                    .size(width, height)
-                    .pixels_fit(image.pixels(), SurfaceFit::Fit)
-            } else {
-                spinner(item, colors)
-            };
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .center()
-                .child(media)
-                .child(cell_title(item, colors))
-        }
-        None if pending => col()
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .center()
-            .child(spinner(item, colors))
-            .child(cell_title(item, colors)),
-        _ => fallback(item, colors),
+    let image_side = inner(side);
+    let media = match image {
+        Some(image) if image.error().is_none() && image.is_ready() => Some(
+            el().key(format!("{}-image", cell_key(item)))
+                .size(image_side, image_side)
+                .pixels_fit(image.pixels(), SurfaceFit::Fit),
+        ),
+        Some(image) if image.error().is_none() => Some(loading(item, colors)),
+        None if pending => Some(loading(item, colors)),
+        _ => None,
     };
 
-    el().key(cell_key(item))
+    let mut media_box = col()
+        .key(box_key(item))
+        .size(side, side)
+        .center()
+        .radius(RADIUS)
+        .padding(BOX_PADDING)
+        .fill(colors.surface);
+    if let Some(media) = media {
+        media_box = media_box.child(media);
+    }
+    // A `border` paints inside the box and would eat into the padding, so the ring sits outside.
+    if let Some(color) = border {
+        media_box = media_box.child(
+            el().key(ring_key(item))
+                .absolute(-RING, -RING)
+                .size(side + 2.0 * RING, side + 2.0 * RING)
+                .radius(RADIUS + RING)
+                .border(RING, color),
+        );
+    }
+
+    let mut caption = row().w(side).h(CAPTION_HEIGHT).gap(8.0).center_y().child(
+        text(item.title.clone())
+            .key(format!("name-{}", cell_key(item)))
+            .font(type_::LABEL)
+            .color(colors.text)
+            .grow(1.0)
+            .truncate(),
+    );
+    if let Some(bytes) = item.copy.size {
+        caption = caption.child(
+            text(file_size(bytes))
+                .key(format!("size-{}", cell_key(item)))
+                .font(type_::LABEL)
+                .color(colors.muted),
+        );
+    }
+
+    col()
+        .key(cell_key(item))
         .role("option")
         .label(item.title.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .size(CELL_WIDTH, CELL_HEIGHT)
-        .radius(6.0)
-        .padding(PADDING)
-        .fill(colors.surface)
-        .border(
-            if selected || armed { 2.0 } else { 0.0 },
-            if armed { colors.danger } else { colors.accent },
-        )
-        .on_press(move |state: &mut AppState| {
-            state.selected = index;
-            state.delete_armed = None;
-            state.status = None;
-        })
+        .gap(CAPTION_GAP)
         .on_key(crate::app::on_key)
-        .child(content)
+        .child(media_box)
+        .child(caption)
 }
 
-fn cell_title(item: &GifResult, colors: Palette) -> El {
-    text(item.title.clone())
+/// The text a cell shows while its media is on its way.
+fn loading(item: &GifResult, colors: Palette) -> El {
+    text("Loading...")
+        .key(loading_key(item))
+        .role("progressbar")
+        .label("Loading")
         .font(type_::LABEL)
-        .color(colors.text)
-        .truncate()
-}
-
-/// A semi-circle spinner, turning forever on Rune's render clock. `LoopSpec::rotation` is the
-/// only looping rotation at the pin (`rotate_motion` takes a one-shot `Anim`), and the renderer
-/// stops it when its cell is off-screen.
-fn spinner(item: &GifResult, colors: Palette) -> El {
-    canvas_with(move |size: [f32; 2], _scale: f32| {
-        Shape::new().stroke(spinner_points(size), SPINNER_STROKE, colors.accent)
-    })
-    .key(spinner_key(item))
-    .role("progressbar")
-    .label("Loading")
-    .size(SPINNER_SIZE, SPINNER_SIZE)
-    .looping(LoopSpec::rotation(SPINNER_PERIOD))
-}
-
-/// The spinner arc's polyline in its own box: a semi-circle from 3 o'clock to 9 o'clock.
-pub fn spinner_points([width, height]: [f32; 2]) -> Vec<[f32; 2]> {
-    let centre = [width / 2.0, height / 2.0];
-    let radius = (width.min(height) - SPINNER_STROKE) / 2.0;
-    (0..=SPINNER_SEGMENTS)
-        .map(|segment| {
-            let turn = std::f32::consts::PI * segment as f32 / SPINNER_SEGMENTS as f32;
-            [
-                centre[0] + radius * turn.cos(),
-                centre[1] + radius * turn.sin(),
-            ]
-        })
-        .collect()
-}
-
-fn fallback(item: &GifResult, colors: Palette) -> El {
-    col().w_full().h_full().center().child(
-        text(item.title.clone())
-            .font(type_::BODY)
-            .color(colors.text)
-            .wrap(),
-    )
-}
-
-/// Scales `source` to fit inside `max` while keeping its aspect ratio.
-pub fn fit(source_w: u32, source_h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
-    if source_w == 0 || source_h == 0 {
-        return (1.0, 1.0);
-    }
-    let scale = (max_w / source_w as f32).min(max_h / source_h as f32);
-    (
-        (source_w as f32 * scale).max(1.0),
-        (source_h as f32 * scale).max(1.0),
-    )
+        .color(colors.muted)
 }
 
 #[cfg(test)]
@@ -263,51 +274,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fit_rejects_zero_dimensions() {
-        assert_eq!(fit(0, 10, 100.0, 100.0), (1.0, 1.0));
-        assert_eq!(fit(10, 0, 100.0, 100.0), (1.0, 1.0));
-        assert_eq!(fit(0, 0, 100.0, 100.0), (1.0, 1.0));
-    }
-
-    #[test]
-    fn image_box_keeps_padding_and_the_title_line() {
-        let (width, height) = image_box();
-        assert_eq!(width, CELL_WIDTH - 2.0 * PADDING);
+    fn file_sizes_read_kb_below_one_mb_and_mb_from_there_up() {
+        assert_eq!(file_size(412 * 1024), "412 KB");
+        assert_eq!(file_size(1023 * 1024), "1023 KB");
+        assert_eq!(file_size(1024 * 1024), "1.0 MB");
         assert_eq!(
-            height,
-            CELL_HEIGHT - 2.0 * PADDING - TITLE_HEIGHT - IMAGE_GAP
+            file_size(1024 * 1024 - 1),
+            "1.0 MB",
+            "rounds up to a whole MB"
         );
-    }
-
-    #[test]
-    fn the_spinner_draws_a_semicircle_inside_its_box() {
-        let size = [SPINNER_SIZE, SPINNER_SIZE];
-        let points = spinner_points(size);
-        assert_eq!(points.len(), SPINNER_SEGMENTS as usize + 1);
-
-        let centre = [size[0] / 2.0, size[1] / 2.0];
-        let radius = (size[0].min(size[1]) - SPINNER_STROKE) / 2.0;
-        let first = points[0];
-        let last = *points.last().expect("points");
-        assert!(
-            (first[0] - (centre[0] + radius)).abs() < 0.01,
-            "starts at 3 o'clock: {first:?}"
-        );
-        assert!((first[1] - centre[1]).abs() < 0.01, "{first:?}");
-        assert!(
-            (last[0] - (centre[0] - radius)).abs() < 0.01,
-            "ends at 9 o'clock: {last:?}"
-        );
-        assert!((last[1] - centre[1]).abs() < 0.01, "{last:?}");
-        for point in &points {
-            assert!(
-                point[0] >= 0.0 && point[0] <= size[0],
-                "inside the box: {point:?}"
-            );
-            assert!(
-                point[1] >= 0.0 && point[1] <= size[1],
-                "inside the box: {point:?}"
-            );
-        }
+        assert_eq!(file_size(1_258_291), "1.2 MB", "1024-based: 1.2 MiB");
+        assert_eq!(file_size(1_200_000), "1.1 MB", "not 1000-based");
     }
 }

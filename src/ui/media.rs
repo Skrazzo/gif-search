@@ -1,6 +1,6 @@
 //! The one media path: decode and fetch only what the visible grid window shows.
 //!
-//! Every screen with media (home, search, import previews) goes through [`Media`]. Cells ask for
+//! Every screen with media (home, search, import) goes through [`Media`]. Cells ask for
 //! an image handle; a cell outside the window is never asked for, so Rune's cache never decodes
 //! it, and a remote thumbnail is fetched lazily, at most one request at a time. Animations decode
 //! at the size they are drawn and stream past [`STREAM_ANIMATIONS_OVER`].
@@ -20,8 +20,7 @@ use std::time::SystemTime;
 use rune::{Image, ImageCache, ImageId, ImageLimits, Waker};
 
 use crate::klipy::GifResult;
-use crate::ui::grid::{CELL_HEIGHT, GUTTER, IMAGE_POINT_SIZE};
-use crate::ui::import::PREVIEW_IMAGE;
+use crate::ui::grid::{CAPTION_GAP, CAPTION_HEIGHT, GUTTER, side};
 
 /// Visible rows kept below the viewport, so a scroll of a few points into the next row does
 /// not decode it a frame late.
@@ -48,14 +47,15 @@ fn animation_limits() -> ImageLimits {
     ImageLimits::new().with_stream_animations_over(STREAM_ANIMATIONS_OVER)
 }
 
-/// The height of one grid row: a cell plus the gutter below it.
-pub fn row_height() -> f32 {
-    CELL_HEIGHT + GUTTER
+/// The height of one grid row in a grid `width` wide: the square box, its caption and the
+/// gutter below.
+pub fn row_height(width: f32) -> f32 {
+    side(width) + CAPTION_GAP + CAPTION_HEIGHT + GUTTER
 }
 
 /// The rows whose media must be ready: everything intersecting the viewport, plus
 /// [`OVERSCAN_ROWS`] below. `scroll_y` is the viewport's vertical offset; `row_h` is one
-/// row's height (the grid cell row, or an import preview row).
+/// row's height.
 pub fn window(viewport_h: f32, scroll_y: f32, rows: usize, row_h: f32) -> Range<usize> {
     if rows == 0 {
         return 0..0;
@@ -143,8 +143,8 @@ struct DecodedEntry {
 }
 
 /// The key a retained decode is cached under: a library file or remote thumbnail, plus the
-/// pixel size it was decoded for ([`max_px`]), so a grid cell and an import preview of one file
-/// are separate decodes.
+/// pixel size it was decoded for ([`max_px`]), so one file drawn at two sizes (a resized window)
+/// gets separate decodes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum DecodeKey {
     File(PathBuf, u32),
@@ -256,7 +256,7 @@ pub struct Media {
     requested: RefCell<HashSet<String>>,
     /// The decode mode last requested per library path: `true` for an animation.
     modes: RefCell<HashMap<String, bool>>,
-    /// Still handles by path and scale, with the stamp they were decoded from. Rune hashes an
+    /// Still handles by path and decoded pixel size, with the stamp they were decoded from. Rune hashes an
     /// image's bytes on every `load_scaled`, so the view reuses a handle instead of asking again.
     stills: RefCell<Fifo<(PathBuf, u32), (Stamp, Image)>>,
     /// Animated local decodes and remote thumbnails, kept across frames and scroll moves.
@@ -289,15 +289,22 @@ impl Media {
         }
     }
 
-    /// The image for one item, or `None` for the title fallback. `animated` decodes a library
-    /// file's frames (the selected cell); otherwise a still shows its first frame only. A remote
-    /// item whose bytes are not cached queues one lazy download and returns `None` until it lands.
-    pub fn image(&self, item: &GifResult, scale: f32, animated: bool) -> Option<Image> {
+    /// The image for one item, fitted to `size_pt` square (the size its cell draws it), or
+    /// `None` for an empty box. `animated` decodes a library file's frames (the selected cell);
+    /// otherwise a still shows its first frame only. A remote item whose bytes are not cached
+    /// queues one lazy download and returns `None` until it lands.
+    pub fn image(
+        &self,
+        item: &GifResult,
+        size_pt: f32,
+        scale: f32,
+        animated: bool,
+    ) -> Option<Image> {
         if let Some(path) = &item.file {
             return if animated {
-                Some(self.local_image(path, scale))
+                Some(self.local_image(path, size_pt, scale))
             } else {
-                self.still_image(path, scale)
+                self.still_image(path, size_pt, scale)
             };
         }
 
@@ -320,29 +327,19 @@ impl Media {
         let bytes = bytes?;
         self.note(&media_key(item));
         Some(self.cached_decode(
-            DecodeKey::Remote(url.to_string(), max_px(IMAGE_POINT_SIZE, scale)),
+            DecodeKey::Remote(url.to_string(), max_px(size_pt, scale)),
             None,
             || {
-                self.cache.load_scaled_with_limits(
-                    bytes,
-                    IMAGE_POINT_SIZE,
-                    scale,
-                    animation_limits(),
-                )
+                self.cache
+                    .load_scaled_with_limits(bytes, size_pt, scale, animation_limits())
             },
         ))
     }
 
-    /// The animated decode the grid uses for a local file, at cell size. Tests wait on it to
-    /// paint the fixture.
-    pub fn local_image(&self, path: &Path, scale: f32) -> Image {
-        self.animated_file(path, IMAGE_POINT_SIZE, scale)
-    }
-
-    /// The animated decode an import preview uses, at preview size. Tests wait on it to paint
-    /// the fixture.
-    pub fn preview_image(&self, path: &Path, scale: f32) -> Image {
-        self.animated_file(path, PREVIEW_IMAGE, scale)
+    /// The animated decode the grid uses for a local file, at the cell's `size_pt`. Tests wait
+    /// on it to paint the fixture.
+    pub fn local_image(&self, path: &Path, size_pt: f32, scale: f32) -> Image {
+        self.animated_file(path, size_pt, scale)
     }
 
     /// A local file's animated decode, fitted to `size_pt` square at `scale`.
@@ -360,7 +357,7 @@ impl Media {
     }
 
     /// Whether this item's media is still on its way (a background read or a thumbnail download),
-    /// so its cell should show a spinner. A missing file or a failed read/download is not pending:
+    /// so its cell should show `Loading...`. A missing file or a failed read/download is not pending:
     /// the cell shows the title fallback.
     pub fn is_pending(&self, item: &GifResult) -> bool {
         if let Some(path) = &item.file {
@@ -423,21 +420,21 @@ impl Media {
             .insert(path.display().to_string(), animated);
     }
 
-    /// A still first frame at cell size, from the file's bytes. Rune decodes only the first frame
+    /// A still first frame at `size_pt`, from the file's bytes. Rune decodes only the first frame
     /// when a size is given, so the frames are never built. The bytes come from a background read
     /// that wakes the app, so `None` until the read lands. A missing file is never read.
-    fn still_image(&self, path: &Path, scale: f32) -> Option<Image> {
+    fn still_image(&self, path: &Path, size_pt: f32, scale: f32) -> Option<Image> {
         self.note(&format!("file:{}", path.display()));
         self.mark(path, false);
         let stamp = stamp(path)?;
-        let key = (path.to_path_buf(), scale.to_bits());
+        let key = (path.to_path_buf(), max_px(size_pt, scale));
         if let Some((cached, image)) = self.stills.borrow().get(&key)
             && *cached == stamp
         {
             return Some(image.clone());
         }
         let bytes = self.file_bytes(path, stamp)?;
-        let image = self.cache.load_scaled(bytes, IMAGE_POINT_SIZE, scale);
+        let image = self.cache.load_scaled(bytes, size_pt, scale);
         self.stills.borrow_mut().insert(key, (stamp, image.clone()));
         Some(image)
     }
@@ -477,6 +474,11 @@ impl Media {
         None
     }
 
+    /// The app's waker, for other background work that must repaint when it finishes.
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
     /// Whether a background file read finished since the last call. `poll` returns this so the
     /// view runs again and paints the still.
     pub fn take_landed(&self) -> bool {
@@ -484,7 +486,7 @@ impl Media {
     }
 
     /// Whether a decode finished since the last call. `poll` returns this so the view swaps a
-    /// cell's spinner for the image without waiting for another input event. A failed decode
+    /// cell's `Loading...` for the image without waiting for another input event. A failed decode
     /// counts as landed: its cell falls back to the title.
     ///
     /// `poll` runs between view commits, so this also trims retained decodes the last view did
@@ -583,7 +585,7 @@ mod tests {
 
     /// The row numbers the viewport covers at `scroll_y`.
     fn visible_rows(viewport_h: f32, scroll_y: f32) -> Range<usize> {
-        let row = row_height();
+        let row = row_height(crate::app::WINDOW_SIZE.0);
         let first = (scroll_y / row).floor() as usize;
         let end = ((scroll_y + viewport_h) / row).ceil() as usize;
         first..end
@@ -591,8 +593,8 @@ mod tests {
 
     #[test]
     fn window_starts_at_the_top_with_one_overscan_row_below() {
-        let viewport = 2.0 * row_height();
-        let range = window(viewport, 0.0, 10, row_height());
+        let viewport = 2.0 * row_height(crate::app::WINDOW_SIZE.0);
+        let range = window(viewport, 0.0, 10, row_height(crate::app::WINDOW_SIZE.0));
         let visible = visible_rows(viewport, 0.0);
         assert_eq!(range.start, 0);
         assert_eq!(range.end, visible.end + 1);
@@ -601,9 +603,9 @@ mod tests {
 
     #[test]
     fn window_mid_scroll_starts_at_the_first_visible_row() {
-        let scroll = 3.0 * row_height() + 10.0;
-        let viewport = 2.0 * row_height();
-        let range = window(viewport, scroll, 10, row_height());
+        let scroll = 3.0 * row_height(crate::app::WINDOW_SIZE.0) + 10.0;
+        let viewport = 2.0 * row_height(crate::app::WINDOW_SIZE.0);
+        let range = window(viewport, scroll, 10, row_height(crate::app::WINDOW_SIZE.0));
         let visible = visible_rows(viewport, scroll);
         assert_eq!(range.start, visible.start);
         assert_eq!(range.end, visible.end + 1);
@@ -614,21 +616,29 @@ mod tests {
     #[test]
     fn window_clamps_at_the_last_page() {
         let rows = 5;
-        let scroll = (rows - 1) as f32 * row_height();
-        let range = window(row_height(), scroll, rows, row_height());
+        let scroll = (rows - 1) as f32 * row_height(crate::app::WINDOW_SIZE.0);
+        let range = window(
+            row_height(crate::app::WINDOW_SIZE.0),
+            scroll,
+            rows,
+            row_height(crate::app::WINDOW_SIZE.0),
+        );
         assert_eq!(range.end, rows);
         assert_eq!(range.start, rows - 1);
     }
 
     #[test]
     fn a_viewport_shorter_than_a_row_still_shows_one_row_plus_overscan() {
-        let range = window(10.0, 0.0, 3, row_height());
+        let range = window(10.0, 0.0, 3, row_height(crate::app::WINDOW_SIZE.0));
         assert_eq!(range, 0..2);
     }
 
     #[test]
     fn an_empty_library_has_no_window() {
-        assert_eq!(window(720.0, 0.0, 0, row_height()), 0..0);
+        assert_eq!(
+            window(720.0, 0.0, 0, row_height(crate::app::WINDOW_SIZE.0)),
+            0..0
+        );
     }
 
     #[test]
@@ -735,7 +745,10 @@ mod tests {
             fill,
             "the setup evicts exactly one handle in the same sweep"
         );
-        assert!(landed, "the new decode swaps its spinner for the image");
+        assert!(
+            landed,
+            "the new decode swaps its `Loading...` for the image"
+        );
     }
 
     #[test]

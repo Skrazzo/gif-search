@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gif_search::app::{self, AppState, Mode, view};
@@ -54,15 +55,15 @@ enum ActionKind {
 }
 
 struct TestRunner {
-    calls: RefCell<Vec<(String, Vec<String>)>>,
-    action: RefCell<ActionKind>,
+    calls: Mutex<Vec<(String, Vec<String>)>>,
+    action: Mutex<ActionKind>,
 }
 
 impl TestRunner {
-    fn new(action: ActionKind) -> Rc<Self> {
-        Rc::new(Self {
-            calls: RefCell::new(Vec::new()),
-            action: RefCell::new(action),
+    fn new(action: ActionKind) -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            action: Mutex::new(action),
         })
     }
 }
@@ -76,9 +77,10 @@ impl CommandRunner for TestRunner {
         _timeout: Duration,
     ) -> Result<(), CommandError> {
         self.calls
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push((program.to_string(), args.to_vec()));
-        match self.action.borrow().clone() {
+        match self.action.lock().unwrap().clone() {
             ActionKind::Write(bytes) => {
                 fs::write(args.last().expect("output path"), bytes).unwrap();
                 Ok(())
@@ -96,6 +98,7 @@ fn search_result(id: &str) -> GifResult {
             url: format!("https://example.test/{id}.gif"),
             width: 320,
             height: 200,
+            ..Default::default()
         },
         ..GifResult::default()
     }
@@ -118,7 +121,7 @@ fn state(
     library: Library,
     source: Rc<FakeSource>,
     clipboard: Rc<FakeClipboard>,
-    runner: Rc<TestRunner>,
+    runner: Arc<TestRunner>,
     copy_once_dir: PathBuf,
 ) -> AppState {
     AppState {
@@ -128,7 +131,7 @@ fn state(
         search_query: "test".to_string(),
         source: source as Rc<dyn GifSource>,
         clipboard: clipboard as Rc<dyn Clipboard>,
-        runner: runner as Rc<dyn CommandRunner>,
+        runner: runner as Arc<dyn CommandRunner + Send + Sync>,
         library: Some(library),
         copy_once_dir,
         clock: Rc::new(|| 1_000),

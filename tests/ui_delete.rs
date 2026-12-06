@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gif_search::app::{
-    self, AppState, DELETE_ARM_SECONDS, DELETE_REFUSED_SECONDS, Mode, STATUS_DELETE_ARMED,
+    self, AppState, DELETE_ARM_SECONDS, Mode, REFUSED_SECONDS, STATUS_DELETE_ARMED,
     STATUS_DELETE_CACHED_ONLY, STATUS_DELETE_FAILED, StartOptions, view,
 };
 use gif_search::keybinds::{Action, Combo, ComboKey};
@@ -128,8 +128,8 @@ fn footer_text(runtime: &Runtime<AppState>) -> String {
         .unwrap_or_default()
 }
 
-fn selected_cell(runtime: &Runtime<AppState>) -> String {
-    grid::cell_key(runtime.state.visible_items()[runtime.state.selected])
+fn selected_ring(runtime: &Runtime<AppState>) -> String {
+    grid::ring_key(runtime.state.visible_items()[runtime.state.selected])
 }
 
 fn border(runtime: &Runtime<AppState>, key: &str) -> Option<rune::Color> {
@@ -178,7 +178,7 @@ fn the_first_delete_press_arms_and_paints_the_danger_border() {
     assert_eq!(library_files(&runtime), files, "no file is removed yet");
     advance(&mut runtime, 20);
     let danger = runtime.state.config.colors.danger;
-    let painted = border(&runtime, &selected_cell(&runtime)).expect("a bordered cell");
+    let painted = border(&runtime, &selected_ring(&runtime)).expect("a bordered cell");
     assert!(
         (painted.r - danger.r).abs() < 0.01
             && (painted.g - danger.g).abs() < 0.01
@@ -246,7 +246,7 @@ fn a_movement_key_cancels_the_arm() {
         "hints replace the armed message"
     );
     assert_ne!(
-        border(&runtime, &selected_cell(&runtime)),
+        border(&runtime, &selected_ring(&runtime)),
         Some(runtime.state.config.colors.danger),
         "the danger border reverts"
     );
@@ -310,7 +310,7 @@ fn delete_on_a_search_result_is_refused() {
         "nothing is touched"
     );
 
-    let frames = (DELETE_REFUSED_SECONDS * 60.0) as usize + 5;
+    let frames = (REFUSED_SECONDS * 60.0) as usize + 5;
     advance(&mut runtime, frames);
     assert_eq!(
         footer_text(&runtime),

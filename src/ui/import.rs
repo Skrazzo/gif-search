@@ -1,29 +1,24 @@
-//! The import screen: drop zone, previews and the compress option.
-//!
-//! Previews share [`crate::ui::media::Media`] with the grid: only the visible preview rows
-//! decode, so dropping hundreds of files stays cheap.
+//! The import screen's drop zone and controls. The queued files show in the shared grid under
+//! them ([`crate::ui::grid::view`]), so only the visible rows decode.
 
 use std::path::Path;
 
 use rune::tok::type_;
 use rune::{
-    Cursor, DragOperation, DragOperations, DropFeedback, El, ScrollSpec, SurfaceFit, Tx, col, el,
-    row, text,
+    Cursor, DragOperation, DragOperations, DropFeedback, El, Shape, Tx, canvas_with, col, el, row,
+    text,
 };
 
 use crate::app::AppState;
-use crate::theme::Palette;
+use crate::theme::{Palette, RADIUS};
 use crate::ui::grid;
-use crate::ui::media;
 
 /// The image formats import accepts, lower-case and without dots.
 pub const EXTENSIONS: &[&str] = &["gif", "webp", "png", "jpg", "jpeg"];
 
-/// One preview row's height: the thumbnail box plus the list padding.
-pub const PREVIEW_HEIGHT: f32 = 56.0;
-
-/// The largest thumbnail box inside a preview row.
-pub const PREVIEW_IMAGE: f32 = 44.0;
+/// The checkbox's side and its check mark's stroke.
+pub const CHECKBOX_SIDE: f32 = 16.0;
+pub const CHECK_STROKE: f32 = 2.0;
 
 /// Whether `path` has an extension import accepts.
 pub fn is_supported(path: &Path) -> bool {
@@ -36,7 +31,9 @@ pub fn is_supported(path: &Path) -> bool {
         })
 }
 
-pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
+/// The drop zone, then one row of controls: the Import button, the Compress GIFs checkbox and,
+/// while a batch runs, the progress bar filling the rest of the row.
+pub fn view(state: &AppState, colors: Palette) -> El {
     let drop = col()
         .key("import-drop")
         .role("group")
@@ -44,7 +41,7 @@ pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
         .w_full()
         .h(110.0)
         .center()
-        .radius(8.0)
+        .radius(RADIUS)
         .border(1.0, colors.border)
         .fill(colors.surface)
         .accepts_extensions(EXTENSIONS)
@@ -60,6 +57,22 @@ pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
                 .color(colors.muted),
         );
 
+    let mut checkbox = el()
+        .key("import-compress-box")
+        .size(CHECKBOX_SIDE, CHECKBOX_SIDE)
+        .radius(3.0)
+        .border(1.0, colors.border);
+    checkbox = if state.import_compress {
+        checkbox.fill(colors.accent).child(
+            canvas_with(move |size: [f32; 2], _scale: f32| {
+                Shape::new().stroke(check_points(size), CHECK_STROKE, colors.background)
+            })
+            .key("import-compress-check")
+            .size(CHECKBOX_SIDE, CHECKBOX_SIDE),
+        )
+    } else {
+        checkbox.fill(colors.surface)
+    };
     let compress = row()
         .key("import-compress")
         .role("checkbox")
@@ -70,57 +83,65 @@ pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
         .gap(8.0)
         .center_y()
         .on_press(|state: &mut AppState| state.import_compress = !state.import_compress)
-        .child(
-            el().key("import-compress-box")
-                .size(16.0, 16.0)
-                .radius(3.0)
-                .border(1.0, colors.border)
-                .fill(if state.import_compress {
-                    colors.accent
-                } else {
-                    colors.surface
-                }),
-        )
+        .child(checkbox)
         .child(text("Compress GIFs").font(type_::BODY).color(colors.text));
 
-    let start = button("import-start", "Import", colors)
-        .on_press(|state: &mut AppState| state.start_import());
+    let start = row()
+        .key("import-start")
+        .role("button")
+        .label("Import")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .padding(10.0)
+        .radius(RADIUS)
+        .fill(colors.accent)
+        .on_press(|state: &mut AppState| state.start_import())
+        .child(text("Import").font(type_::BODY).color(colors.background));
 
-    let (done, total) = state.import_progress.unwrap_or((0, 0));
-    let fraction = if total == 0 {
-        0.0
-    } else {
-        done as f32 / total as f32
-    };
-    let progress = row()
-        .key("import-progress-row")
-        .gap(8.0)
+    let mut controls = row()
+        .key("import-controls")
+        .w_full()
+        .gap(16.0)
         .center_y()
-        .child(
-            el().key("import-progress")
-                .w(180.0)
-                .h(6.0)
-                .radius(3.0)
-                .fill(colors.surface)
+        .child(start)
+        .child(compress);
+    if let Some((done, total)) = state.import_progress {
+        let fraction = if total == 0 {
+            0.0
+        } else {
+            done as f32 / total as f32
+        };
+        // Grow factors split the track: the filled part takes `fraction` of its width.
+        controls = controls.child(
+            row()
+                .key("import-progress-row")
+                .grow(1.0)
+                .gap(8.0)
+                .center_y()
                 .child(
-                    el().h(6.0)
-                        .w(180.0 * fraction)
+                    row()
+                        .key("import-progress")
+                        .grow(1.0)
+                        .h(6.0)
                         .radius(3.0)
-                        .fill(colors.accent),
+                        .fill(colors.surface)
+                        .child(
+                            el().key("import-progress-fill")
+                                .grow(fraction)
+                                .h(6.0)
+                                .radius(3.0)
+                                .fill(colors.accent),
+                        )
+                        .child(el().grow(1.0 - fraction)),
+                )
+                .child(
+                    text(format!("{done} / {total}"))
+                        .key("import-progress-text")
+                        .font(type_::LABEL)
+                        .color(colors.muted),
                 ),
-        )
-        .child(
-            text(if state.import_progress.is_some() {
-                format!("{done} / {total}")
-            } else {
-                String::new()
-            })
-            .key("import-progress-text")
-            .font(type_::LABEL)
-            .color(colors.muted),
         );
-
-    let mut controls = row().w_full().gap(16.0).center_y().child(compress);
+    }
     if state.import_skipped > 0 {
         controls = controls.child(
             text(format!("{} skipped", state.import_skipped))
@@ -129,108 +150,25 @@ pub fn view(state: &AppState, colors: Palette, scale: f32) -> El {
                 .color(colors.danger),
         );
     }
-    controls = controls.child(el().grow(1.0)).child(start).child(progress);
 
     col()
         .key("import")
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .padding(16.0)
+        .px(grid::INSET)
+        .pt(grid::TOP)
         .gap(12.0)
-        .child(text("Import files").font(type_::SECTION).color(colors.text))
         .child(drop)
         .child(controls)
-        .child(previews(state, colors, scale))
 }
 
-fn previews(state: &AppState, colors: Palette, scale: f32) -> El {
-    let files = &state.import_files;
-    let visible = media::window(
-        state.import_viewport_h,
-        state.import_scroll_y,
-        files.len(),
-        PREVIEW_HEIGHT,
-    );
-
-    let mut rows =
-        col()
-            .key("import-rows")
-            .w_full()
-            .on_layout(|state: &mut AppState, rect: [f32; 4]| {
-                state.import_scroll_y = (state.import_top - rect[1]).max(0.0);
-            });
-
-    if files.is_empty() {
-        rows = rows.child(
-            text("No files selected")
-                .font(type_::BODY)
-                .color(colors.muted)
-                .padding(8.0),
-        );
-    } else {
-        for (index, path) in files.iter().enumerate() {
-            let image = state
-                .media
-                .as_ref()
-                .filter(|_| visible.contains(&index))
-                .map(|media| media.preview_image(path, scale));
-            rows = rows.child(preview_row(index, path, image, colors));
-        }
-    }
-
-    col()
-        .key("import-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .on_layout(|state: &mut AppState, rect: [f32; 4]| {
-            state.import_viewport_h = rect[3];
-            state.import_top = rect[1];
-        })
-        .child(rows)
-}
-
-fn preview_row(index: usize, path: &Path, image: Option<rune::Image>, colors: Palette) -> El {
-    let thumbnail = match image {
-        Some(image) if image.error().is_none() => {
-            let (width, height) = match image.size() {
-                Some([source_w, source_h]) => {
-                    grid::fit(source_w, source_h, PREVIEW_IMAGE, PREVIEW_IMAGE)
-                }
-                None => (PREVIEW_IMAGE, PREVIEW_IMAGE),
-            };
-            el().key(format!("preview-{index}-image"))
-                .size(width, height)
-                .pixels_fit(image.pixels(), SurfaceFit::Fill)
-        }
-        _ => el()
-            .size(PREVIEW_IMAGE, PREVIEW_IMAGE)
-            .radius(4.0)
-            .fill(colors.surface),
-    };
-
-    row()
-        .key(format!("preview-{index}"))
-        .w_full()
-        .h(PREVIEW_HEIGHT)
-        .gap(12.0)
-        .center_y()
-        .padding(6.0)
-        .child(thumbnail)
-        .child(
-            text(
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string()),
-            )
-            .font(type_::BODY)
-            .color(colors.text)
-            .truncate(),
-        )
+/// The check mark's polyline in its box: a short stroke down to the bottom third, then a long
+/// one up to the top right.
+pub fn check_points([width, height]: [f32; 2]) -> Vec<[f32; 2]> {
+    vec![
+        [width * 0.22, height * 0.52],
+        [width * 0.42, height * 0.72],
+        [width * 0.78, height * 0.30],
+    ]
 }
 
 /// The drop operation offered to the OS. File managers default a local drag to Move and the
@@ -241,19 +179,6 @@ pub fn drop_feedback() -> DropFeedback {
     DropFeedback::copy()
         .accepts(DragOperations::COPY | DragOperations::MOVE)
         .prefers(DragOperation::Copy)
-}
-
-fn button(key: &str, label: &str, colors: Palette) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .padding(10.0)
-        .radius(6.0)
-        .fill(colors.surface)
-        .child(text(label).font(type_::BODY).color(colors.text))
 }
 
 #[cfg(test)]

@@ -57,6 +57,21 @@ fn the_copy_target_falls_back_to_sm_and_never_hd() {
 }
 
 #[test]
+fn the_copy_targets_reported_size_is_kept_and_optional() {
+    let page = parse_search_response(include_str!("fixtures/mixed.json")).unwrap();
+
+    assert_eq!(
+        page.items[0].copy.size,
+        Some(421888),
+        "md's size, not sm's or hd's"
+    );
+    assert_eq!(
+        page.items[1].copy.size, None,
+        "a result without a size stays valid"
+    );
+}
+
+#[test]
 fn missing_urls_fallback_or_skip_as_specified() {
     let page = parse_search_response(include_str!("fixtures/incomplete.json")).unwrap();
 
