@@ -570,19 +570,53 @@ fn two_files_of_one_name_get_two_cells() {
 }
 
 #[test]
-fn unsupported_files_are_rejected_even_outside_the_drop_filter() {
+fn an_unsupported_file_is_not_queued_but_counted_as_skipped_once() {
     let dir = tempfile::tempdir().unwrap();
     let text = dir.path().join("notes.txt");
     fs::write(&text, "not media").unwrap();
     let mut runtime = render(start(dir.path()));
     open_import(&mut runtime);
 
+    // The queue's own guard, as a portal can bypass the drop filter; a second drop of the same
+    // file is not a second skip.
+    runtime.update(|state, _| state.add_import_files(&[text.clone()]));
     runtime.update(|state, _| state.add_import_files(&[text]));
     advance(&mut runtime, 2);
 
-    assert!(
-        runtime.state.import_items.is_empty(),
-        "the queue itself rejects unsupported files"
+    assert!(runtime.state.import_items.is_empty(), "nothing is queued");
+    assert_eq!(
+        element(&runtime, "import-skipped").text,
+        Some(format!("1 {}", app::STATUS_SKIPPED)),
+        "the screen counts it as skipped"
+    );
+}
+
+#[test]
+fn a_dropped_unsupported_file_counts_in_the_finished_imports_skipped_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let gif = copy_fixture(dir.path(), "square.gif", "square.gif");
+    let text = dir.path().join("notes.txt");
+    fs::write(&text, "not media").unwrap();
+    let mut runtime = render(start(dir.path()));
+    open_import(&mut runtime);
+
+    drop_paths(&mut runtime, vec![gif, text]);
+    assert_eq!(
+        runtime.state.import_items.len(),
+        1,
+        "only the GIF is queued"
+    );
+    click(&mut runtime, "import-start");
+    advance(&mut runtime, 5);
+
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert_eq!(
+        runtime.state.status,
+        Some(format!(
+            "{} 1 · 1 {}",
+            app::STATUS_IMPORTED,
+            app::STATUS_SKIPPED
+        ))
     );
 }
 
@@ -826,6 +860,29 @@ fn escape_from_an_import_opened_in_search_returns_to_search() {
     press(&mut runtime, Action::Quit);
 
     assert_eq!(runtime.state.mode, Mode::Search, "the search view returns");
+}
+
+#[test]
+fn a_rebound_quit_leaves_the_import_screen_and_escape_no_longer_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = start(dir.path());
+    state
+        .config
+        .keybinds
+        .set(Action::Quit, vec![Combo::parse("q").unwrap()]);
+    let mut runtime = render(state);
+    open_import(&mut runtime);
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    advance(&mut runtime, 2);
+    assert_eq!(runtime.state.mode, Mode::Import, "Escape is no longer back");
+
+    press(&mut runtime, Action::Quit);
+    assert_eq!(runtime.state.mode, Mode::Home, "the rebound quit goes back");
+    assert!(!runtime.state.quit_requested);
 }
 
 #[test]

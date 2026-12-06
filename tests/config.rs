@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use gif_search::config::{Config, ConfigError, DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE};
+use gif_search::config::{self, Config, ConfigError, DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE};
 use gif_search::keybinds::{self, Action, Combo, Keybinds};
 use gif_search::theme::palette;
 use tempfile::TempDir;
@@ -90,6 +90,17 @@ fn env_api_key_beats_the_file_and_is_never_written() {
         !text.contains("env-key"),
         "env value must not be written: {text}"
     );
+}
+
+#[test]
+fn a_blank_api_key_in_the_file_counts_as_missing() {
+    for blank in ["", "   "] {
+        let (_dir, path) = fixture(&format!("api_key = \"{blank}\"\n"));
+
+        let config = Config::load_with_env(&path, &no_env).unwrap();
+
+        assert_eq!(config.api_key, None, "{blank:?} is no key");
+    }
 }
 
 #[test]
@@ -221,4 +232,38 @@ fn a_config_without_the_rename_binding_gets_its_default_filled_in() {
     let reloaded = Config::load_with_env(&path, &no_env).unwrap();
     assert_eq!(reloaded, config, "the filled-in binding is written back");
     assert!(read(&path).contains(&format!("{} = ", Action::Rename.name())));
+}
+
+/// `default_path` reads the process environment, so the check runs in a child copy of this test
+/// binary with `HOME` and `XDG_CONFIG_HOME` set on the child only; this process's env is untouched.
+#[test]
+fn the_default_config_path_is_under_home_and_ignores_xdg_config_home() {
+    const NAME: &str = "the_default_config_path_is_under_home_and_ignores_xdg_config_home";
+    const CHILD: &str = "GIF_SEARCH_DEFAULT_PATH_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let home = std::env::var_os("HOME").expect("the parent sets HOME");
+        assert_eq!(
+            config::default_path(),
+            Path::new(&home).join(".config/gif-search/config.toml")
+        );
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let xdg = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .env(CHILD, "1")
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", xdg.path())
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "child failed:\n{stdout}");
+    // A filter that matched nothing would also exit 0.
+    assert!(
+        stdout.contains("1 passed"),
+        "the child ran the check:\n{stdout}"
+    );
 }

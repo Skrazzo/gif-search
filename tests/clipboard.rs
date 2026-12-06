@@ -8,7 +8,7 @@ use std::time::Duration;
 use gif_search::clipboard::{Clipboard, ClipboardError, SystemClipboard, uri_list};
 use gif_search::command::{CommandError, CommandRunner};
 use gif_search::library::file_url;
-use gif_search::requirements::{Os, Session};
+use gif_search::requirements::{self, Os, Session};
 use tempfile::TempDir;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +214,37 @@ fn a_missing_tool_is_an_error_naming_the_tool() {
         }
     );
     assert!(error.to_string().contains("wl-copy"));
+}
+
+#[test]
+fn a_missing_clipboard_tool_says_how_to_install_it_like_the_startup_check() {
+    for (session, tools) in [
+        (Session::Wayland, &["wl-copy"][..]),
+        (Session::X11, &["xclip", "xsel"][..]),
+    ] {
+        let env = requirements::Env {
+            os: Os::Linux,
+            session,
+            path: vec!["/usr/bin".into()],
+            is_executable: Box::new(|path| path.ends_with("magick")),
+        };
+        let hint = requirements::check(&env).unwrap_err()[0].hint;
+        let not_found = tools
+            .iter()
+            .map(|tool| {
+                Err(CommandError::NotFound {
+                    program: tool.to_string(),
+                })
+            })
+            .collect();
+        let runner = Arc::new(FakeRunner::with(not_found));
+
+        let error = clipboard(Os::Linux, session, runner)
+            .copy_file(Path::new("/tmp/a.gif"))
+            .unwrap_err();
+
+        assert!(error.to_string().contains(hint), "{session:?}: {error}");
+    }
 }
 
 #[test]

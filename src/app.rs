@@ -120,7 +120,7 @@ pub struct AppState {
     pub request_cooldown: u8,
     /// Whether the initial search-box focus still has to be applied.
     pub initial_focus: bool,
-    /// Escape on the grid asked the window to close.
+    /// `quit` on the home grid asked the window to close.
     pub quit_requested: bool,
     /// The variant armed by a first `delete` press, if any.
     pub delete_armed: Option<DeleteArm>,
@@ -144,9 +144,11 @@ pub struct AppState {
     pub import_progress: Option<(u32, u32)>,
     /// Files the last import could not decode or convert.
     pub import_skipped: u32,
-    /// A batch is running; Escape does nothing until it finishes.
+    /// Dropped files with an unsupported extension: never queued, counted in the skipped total.
+    pub import_rejected: Vec<PathBuf>,
+    /// A batch is running; `quit` does nothing until it finishes.
     pub import_running: bool,
-    /// The screen Escape returns to (`Home` or `Search`), and its selection.
+    /// The screen `quit` returns to (`Home` or `Search`), and its selection.
     pub import_return: Mode,
     pub import_return_selected: usize,
     /// The opened library backing the home screen.
@@ -201,6 +203,7 @@ impl Default for AppState {
             import_compress: true,
             import_progress: None,
             import_skipped: 0,
+            import_rejected: Vec::new(),
             import_running: false,
             import_return: Mode::Home,
             import_return_selected: 0,
@@ -498,7 +501,7 @@ impl AppState {
         self.copy_cooldown = 1;
     }
 
-    /// Opens the import screen, remembering the view Escape returns to. A second call while
+    /// Opens the import screen, remembering the view `quit` returns to. A second call while
     /// already importing keeps the selected files.
     pub fn open_import(&mut self) {
         if self.mode == Mode::Import {
@@ -512,25 +515,35 @@ impl AppState {
         self.import_compress = true;
         self.import_progress = None;
         self.import_skipped = 0;
+        self.import_rejected.clear();
         self.import_running = false;
         self.status = None;
     }
 
     /// Adds supported files to the import queue, keeping earlier picks and dropping duplicates.
+    /// Unsupported files are remembered once, for the skipped count.
     pub fn add_import_files(&mut self, paths: &[PathBuf]) {
         if self.import_running {
             return;
         }
         for path in paths {
-            if import::is_supported(path)
-                && !self
-                    .import_items
-                    .iter()
-                    .any(|item| item.file.as_ref() == Some(path))
+            if !import::is_supported(path) {
+                if !self.import_rejected.contains(path) {
+                    self.import_rejected.push(path.clone());
+                }
+            } else if !self
+                .import_items
+                .iter()
+                .any(|item| item.file.as_ref() == Some(path))
             {
                 self.import_items.push(import_item(path));
             }
         }
+    }
+
+    /// Files this import screen skips: unsupported drops plus the batch's failures.
+    pub fn import_skipped_total(&self) -> u32 {
+        self.import_skipped + self.import_rejected.len() as u32
     }
 
     /// Cancels the import screen and returns to the view it replaced.
@@ -642,11 +655,7 @@ fn execute_copy(state: &mut AppState, request: CopyRequest, now: f64, tx: &mut T
             tx.quit();
         }
         Err(message) => {
-            state.status = Some(if image {
-                format!("{STATUS_IMAGE_FAILED}: {message}")
-            } else {
-                message
-            });
+            state.status = Some(message);
             state.status_until = now + 5.0;
         }
     }
@@ -1007,11 +1016,9 @@ fn finish_import(state: &mut AppState, now: f64, total: u32) {
     state.selected = 0;
     state.scroll_y = 0.0;
     refresh_home(state);
-    state.status = Some(if state.import_skipped > 0 {
-        format!(
-            "{STATUS_IMPORTED} {imported} · {} {STATUS_SKIPPED}",
-            state.import_skipped
-        )
+    let skipped = state.import_skipped_total();
+    state.status = Some(if skipped > 0 {
+        format!("{STATUS_IMPORTED} {imported} · {skipped} {STATUS_SKIPPED}")
     } else {
         format!("{STATUS_IMPORTED} {imported}")
     });
@@ -1088,7 +1095,7 @@ fn footer_status(state: &AppState) -> Option<String> {
 }
 
 /// Restores the home library and clears all search state. Used when the app leaves search mode,
-/// whether the query was emptied or Escape went back from the results.
+/// whether the query was emptied or `quit` went back from the results.
 fn return_home(state: &mut AppState) {
     state.mode = Mode::Home;
     state.query = TextEdit::new("");
@@ -1119,15 +1126,13 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         return false;
     }
 
-    // The import screen's grid holds the queue: Escape cancels and returns to the previous
+    // The import screen's grid holds the queue: `quit` cancels and returns to the previous
     // view, `delete` drops the selected file from the queue in one press (nothing on disk is
     // touched; `poll` clamps the selection), and movement moves the selection. Mid-batch,
-    // Escape and `delete` do nothing.
+    // `quit` and `delete` do nothing.
     if state.mode == Mode::Import {
-        if matches!(event.key, rune::Key::Escape) {
-            if !state.import_running {
-                state.leave_import();
-            }
+        if bound(state, event, Action::Quit) {
+            quit_or_back(state, tx);
             return true;
         }
         if bound(state, event, Action::Delete) {
@@ -1146,27 +1151,20 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         state.status_until = 0.0;
     }
 
-    if matches!(event.key, rune::Key::Escape) {
-        // From Klipy results, Escape goes back to the home library; from home it quits.
-        if state.mode == Mode::Search {
-            return_home(state);
-            focus_grid(state, tx);
-            return true;
-        }
-        state.quit_requested = true;
-        tx.quit();
-        return true;
-    }
-
     let bound = |action: Action| bound(state, event, action);
 
     // Chords a focused search field passes on must not act on the grid behind it.
     if state.query.focused
-        && [Action::Delete, Action::Rename, Action::Import]
+        && [Action::Delete, Action::Rename, Action::Import, Action::Quit]
             .into_iter()
             .any(bound)
     {
         return false;
+    }
+
+    if bound(Action::Quit) {
+        quit_or_back(state, tx);
+        return true;
     }
 
     if bound(Action::Delete) {
@@ -1207,6 +1205,27 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
     }
 
     move_selection(state, event, tx)
+}
+
+/// The `quit` action: back from the import screen (unless a batch runs) or Klipy results to the
+/// view they replaced; on home, quit.
+fn quit_or_back(state: &mut AppState, tx: &mut Tx) {
+    state.delete_armed = None;
+    match state.mode {
+        Mode::Import => {
+            if !state.import_running {
+                state.leave_import();
+            }
+        }
+        Mode::Search => {
+            return_home(state);
+            focus_grid(state, tx);
+        }
+        _ => {
+            state.quit_requested = true;
+            tx.quit();
+        }
+    }
 }
 
 /// Whether `event` matches one of `action`'s configured combos.
@@ -1480,8 +1499,7 @@ fn header(colors: crate::theme::Palette, back: bool, content: El) -> El {
     )
 }
 
-/// The header's back button. It sends Escape through [`on_key`], so it does exactly what
-/// Escape does on the current screen's grid.
+/// The header's back button: the `quit` action, which goes back on every screen that shows it.
 pub fn back_button(colors: crate::theme::Palette) -> El {
     el().key("back")
         .role("button")
@@ -1496,13 +1514,7 @@ pub fn back_button(colors: crate::theme::Palette) -> El {
         .justify_center()
         .radius(crate::theme::RADIUS)
         .child(text("←").font(type_::BODY).color(colors.text))
-        .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
-            let escape = rune::KeyEvent {
-                key: rune::Key::Escape,
-                mods: Default::default(),
-            };
-            on_key(state, &escape, tx);
-        })
+        .on_press_tx(quit_or_back)
 }
 
 fn home_shell(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El {

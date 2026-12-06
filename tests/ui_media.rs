@@ -1041,3 +1041,49 @@ fn a_landed_still_makes_poll_report_a_change() {
         "poll reports the landed read so the view runs again"
     );
 }
+
+/// Every file under `dir` with its bytes, sorted by path.
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.push((path.clone(), fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn rendering_library_stills_writes_nothing_to_the_library_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = library_dir(dir.path(), 8);
+    let source: Rc<dyn GifSource> = Rc::new(FakeSource::default());
+    let state = start(dir.path(), source);
+    let before = tree(&library);
+
+    let mut runtime = render(state);
+    let stills: Vec<String> = (0..runtime.state.items.len())
+        .filter(|index| *index != runtime.state.selected)
+        .map(|index| format!("{}-image", grid::cell_key(&runtime.state.items[index])))
+        .collect();
+    for _ in 0..500 {
+        if stills.iter().all(|key| runtime.find(key).is_some()) {
+            break;
+        }
+        runtime.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        stills.iter().all(|key| runtime.find(key).is_some()),
+        "every still painted"
+    );
+
+    assert_eq!(tree(&library), before);
+}

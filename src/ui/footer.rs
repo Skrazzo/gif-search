@@ -36,7 +36,7 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
         parts.push(format!("{} move", movement.join(" ")));
     }
 
-    // The import grid's `delete` drops a file from the queue and Escape goes back, so they read
+    // The import grid's `delete` drops a file from the queue and `quit` goes back, so they read
     // "remove" and "back" there.
     if screen == Screen::Import {
         for (action, label) in [(Action::Delete, "remove"), (Action::Quit, "back")] {
@@ -70,7 +70,13 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
         }
     }
 
-    for (action, label) in [(Action::FocusSearch, "search"), (Action::Quit, "quit")] {
+    // On Klipy results `quit` goes back to the library; only home quits.
+    let quit = if screen == Screen::Search {
+        "back"
+    } else {
+        "quit"
+    };
+    for (action, label) in [(Action::FocusSearch, "search"), (Action::Quit, quit)] {
         if let Some(combo) = keybinds.get(action).first() {
             parts.push(format!("[{}] {label}", combo.render()));
         }

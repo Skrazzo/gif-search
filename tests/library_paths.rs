@@ -153,6 +153,48 @@ fn an_unwritable_directory_is_refused_and_named() {
     fs::set_permissions(&locked, permissions).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_directory_writable_only_by_others_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let locked = home.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    // The owner may not write; the group may. The owner's bits are the ones that apply.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o575)).unwrap();
+    let env = home_env(home.path());
+
+    let result = paths::resolve(Some(locked.to_str().unwrap()), &env);
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let error = result.unwrap_err();
+    assert!(
+        matches!(error, paths::LibraryPathError::Unwritable { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        fs::read_dir(&locked).unwrap().count(),
+        0,
+        "the check leaves nothing behind"
+    );
+}
+
+#[test]
+fn a_writable_directory_is_accepted_and_left_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let library = home.path().join("library");
+    fs::create_dir(&library).unwrap();
+    let env = home_env(home.path());
+
+    let resolved = paths::resolve(Some(library.to_str().unwrap()), &env).unwrap();
+
+    assert_eq!(resolved, library);
+    assert_eq!(
+        fs::read_dir(&library).unwrap().count(),
+        0,
+        "the probe is removed"
+    );
+}
+
 #[test]
 fn resolving_twice_is_idempotent() {
     let home = tempfile::tempdir().unwrap();

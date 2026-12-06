@@ -778,3 +778,32 @@ fn a_rename_never_replaces_a_target_that_appeared_on_disk() {
     assert_eq!(fs::read(manifest_path(dir.path())).unwrap(), manifest);
     assert_eq!(library.entries(), [entry]);
 }
+
+#[test]
+fn two_library_directories_opened_in_turn_stay_separate() {
+    let first_dir = tempfile::tempdir().unwrap();
+    let second_dir = tempfile::tempdir().unwrap();
+    let mut first = Library::open(first_dir.path()).unwrap();
+    add(&mut first, "cat", Kind::Gif, Source::Remote, b"cat");
+    drop(first);
+    let first_files = media_files(first_dir.path());
+    let first_manifest = fs::read(manifest_path(first_dir.path())).unwrap();
+
+    let mut second = Library::open(second_dir.path()).unwrap();
+    add(&mut second, "dog", Kind::Gif, Source::Remote, b"dog");
+
+    let ids = |library: &Library| -> Vec<String> {
+        library
+            .entries()
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&Library::open(second_dir.path()).unwrap()), ["dog"]);
+    assert_eq!(ids(&Library::open(first_dir.path()).unwrap()), ["cat"]);
+    assert_eq!(media_files(first_dir.path()), first_files);
+    assert_eq!(
+        fs::read(manifest_path(first_dir.path())).unwrap(),
+        first_manifest
+    );
+}

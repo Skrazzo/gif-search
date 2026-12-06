@@ -13,7 +13,7 @@ use gif_search::command::{CommandRunner, SystemRunner};
 use gif_search::config::DEFAULT_PER_PAGE;
 use gif_search::klipy::{GifSource, KlipyError, Page};
 use gif_search::library::Library;
-use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
+use gif_search::requirements::{self, Env as RequirementsEnv, Os, Session};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use tempfile::TempDir;
 
@@ -328,4 +328,162 @@ fn escape_does_not_dismiss_the_api_key_modal() {
 
     assert_eq!(runtime.state.mode, Mode::ApiKeyModal);
     assert!(runtime.find("modal-card").is_some(), "the modal stays up");
+}
+
+#[test]
+fn a_config_error_modal_names_the_file_and_the_problem() {
+    for (contents, problem) in [
+        ("per_page = \"24\"\n", "per_page"),
+        ("[colors]\naccent = \"red\"\n", "accent"),
+        ("[keybinds]\ncopy = \"hyper+enter\"\n", "hyper"),
+        ("[keybinds]\nfly = \"f\"\n", "fly"),
+        ("[keybinds]\ncopy = \"x\"\ncopy_once = \"x\"\n", "copy_once"),
+    ] {
+        let (_dir, path) = with_config(contents);
+
+        let (state, _fake) = start(&path, Command::Home, OK_TOOLS, None);
+
+        assert_eq!(state.mode, Mode::ErrorModal);
+        let modal = state.modal.as_ref().expect("config error modal");
+        assert_eq!(modal.title, "Config error");
+        // The wording around the two facts is free; the file and the problem must both show.
+        assert!(
+            modal.message.contains(&path.display().to_string()),
+            "names the file: {:?}",
+            modal.message
+        );
+        assert!(
+            modal.message.contains(problem),
+            "names the problem: {:?}",
+            modal.message
+        );
+    }
+}
+
+#[test]
+fn a_config_error_blocks_startup_before_the_home_screen() {
+    for contents in [
+        "per_page = = 24\n",
+        "[colors]\naccent = \"red\"\n",
+        "[keybinds]\ncopy = \"x\"\ncopy_once = \"x\"\n",
+    ] {
+        let (_dir, path) = with_config(contents);
+
+        let (state, fake) = start(&path, Command::Home, OK_TOOLS, None);
+
+        assert_eq!(state.mode, Mode::ErrorModal, "{contents:?}");
+        let runtime = render(state);
+        assert!(runtime.find("modal-card").is_some(), "{contents:?}");
+        assert!(runtime.find("search").is_none(), "{contents:?}");
+        assert!(runtime.find("grid").is_none(), "{contents:?}");
+        assert!(fake.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_config_path_that_cannot_be_read_blocks_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::create_dir(&path).unwrap();
+
+    let (state, _fake) = start(&path, Command::Home, OK_TOOLS, None);
+
+    assert_eq!(state.mode, Mode::ErrorModal);
+    let modal = state.modal.as_ref().expect("config error modal");
+    assert_eq!(modal.title, "Config error");
+    assert!(
+        modal.message.contains(&path.display().to_string()),
+        "names the file: {:?}",
+        modal.message
+    );
+    assert!(render(state).find("search").is_none());
+}
+
+#[test]
+fn an_invalid_library_path_blocks_startup_without_falling_back_to_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("not-a-directory");
+    fs::write(&file, b"x").unwrap();
+    for library_path in ["relative/library".to_string(), file.display().to_string()] {
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            format!("api_key = \"file-key\"\nlibrary_path = {library_path:?}\n"),
+        )
+        .unwrap();
+
+        let (state, _fake) = start(&path, Command::Home, OK_TOOLS, None);
+
+        assert_eq!(state.mode, Mode::ErrorModal, "{library_path}");
+        let modal = state.modal.as_ref().expect("library error modal");
+        assert_eq!(modal.title, "Library error");
+        assert!(
+            modal.message.contains(&library_path),
+            "names the value: {:?}",
+            modal.message
+        );
+        assert!(state.library.is_none(), "{library_path}");
+        // `start` passes the config directory as HOME and no XDG_STATE_HOME.
+        assert!(
+            !dir.path().join(".local").exists(),
+            "the default library directory is never created"
+        );
+        assert!(render(state).find("search").is_none());
+    }
+}
+
+#[test]
+fn the_api_key_modal_link_opens_the_klipy_key_page() {
+    let (_dir, path) = missing_config();
+    let (state, _fake) = start(&path, Command::Home, OK_TOOLS, None);
+    let mut runtime = render(state);
+
+    let (x, y) = runtime
+        .find("modal-link")
+        .expect("the key modal has a link");
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    for _ in 0..2 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(
+        runtime.take_url_requests(),
+        ["https://partner.klipy.com/api-keys"]
+    );
+}
+
+#[test]
+fn every_missing_requirement_is_listed_with_its_install_hint() {
+    let (_dir, path) = missing_config();
+    let missing = requirements::check(&requirement_env(&[])).unwrap_err();
+    assert!(missing.len() > 1, "the setup misses more than one tool");
+
+    let (state, _fake) = start(&path, Command::Home, &[], None);
+
+    assert_eq!(state.mode, Mode::ErrorModal);
+    let message = state
+        .modal
+        .as_ref()
+        .expect("requirement modal")
+        .message
+        .clone();
+    for tool in missing {
+        assert!(
+            message
+                .lines()
+                .any(|line| line.contains(tool.name) && line.contains(tool.hint)),
+            "{} is listed with its hint: {message}",
+            tool.name
+        );
+    }
+}
+
+#[test]
+fn copy_once_files_default_to_the_system_temp_directory() {
+    let (_dir, path) = with_config("api_key = \"file-key\"\n");
+
+    let (state, _fake) = start(&path, Command::Home, OK_TOOLS, None);
+
+    assert_eq!(state.copy_once_dir, std::env::temp_dir().join("gif-search"));
 }

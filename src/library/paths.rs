@@ -73,7 +73,7 @@ pub fn resolve(
 
     match fs::metadata(&path) {
         Ok(meta) if meta.is_dir() => {
-            if !is_writable(&path, &meta) {
+            if !is_writable(&path) {
                 return Err(LibraryPathError::Unwritable { path });
             }
         }
@@ -152,13 +152,9 @@ fn normalize(path: PathBuf) -> PathBuf {
     out
 }
 
-#[cfg(unix)]
-fn is_writable(_path: &Path, meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o222 != 0
-}
-
-#[cfg(not(unix))]
-fn is_writable(_path: &Path, meta: &fs::Metadata) -> bool {
-    !meta.permissions().readonly()
+/// Creates and removes a probe file: mode bits alone miss whose bits apply, ACLs and read-only
+/// mounts.
+fn is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".write-probe-{}", std::process::id()));
+    fs::File::create(&probe).is_ok() && fs::remove_file(&probe).is_ok()
 }

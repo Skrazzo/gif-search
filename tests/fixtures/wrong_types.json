@@ -1,0 +1,35 @@
+{
+  "result": true,
+  "data": {
+    "has_next": true,
+    "data": [
+      {
+        "id": "20",
+        "title": "String width",
+        "type": "gif",
+        "file": { "sm": { "gif": { "url": "https://cdn.example/sm20.gif", "width": "220", "height": 160 } } }
+      },
+      {
+        "id": "21",
+        "title": 5,
+        "type": "gif",
+        "file": { "sm": { "gif": { "url": "https://cdn.example/sm21.gif", "width": 220, "height": 160 } } }
+      },
+      {
+        "id": "22",
+        "title": "Survivor",
+        "type": "gif",
+        "file": { "sm": { "gif": { "url": "https://cdn.example/sm22.gif", "width": 220, "height": 160 } } }
+      },
+      {
+        "id": "23",
+        "title": "String size",
+        "type": "gif",
+        "file": {
+          "sm": { "gif": { "url": "https://cdn.example/sm23.gif", "width": 220, "height": 160 } },
+          "md": { "gif": { "url": "https://cdn.example/md23.gif", "width": 480, "height": 350, "size": "123" } }
+        }
+      }
+    ]
+  }
+}

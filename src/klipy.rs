@@ -164,8 +164,9 @@ struct Envelope {
 
 #[derive(Deserialize, Default)]
 struct Payload {
+    /// Raw items, each parsed on its own so one wrong-typed field skips only its item.
     #[serde(default)]
-    data: Vec<Item>,
+    data: Vec<serde_json::Value>,
     #[serde(default)]
     has_next: bool,
 }
@@ -283,7 +284,7 @@ pub fn parse_search_response(raw: &str) -> Result<Page, KlipyError> {
             .data
             .data
             .into_iter()
-            .filter_map(Item::into_result)
+            .filter_map(|item| serde_json::from_value::<Item>(item).ok()?.into_result())
             .collect(),
         has_next: envelope.data.has_next,
     })

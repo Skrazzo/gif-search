@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use gif_search::clipboard::{Clipboard, ClipboardError, FakeClipboard};
 use gif_search::command::{CommandError, CommandRunner};
 use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Media, Page};
-use gif_search::library::{Kind, Library, MAX_GIF_BYTES, Source};
+use gif_search::library::{Kind, Library, MANIFEST_NAME, MAX_GIF_BYTES, Source};
 use gif_search::ui::footer;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -346,6 +346,51 @@ fn copy_once_writes_only_to_the_temp_directory() {
             .is_empty(),
         "the library manifest stays empty"
     );
+}
+
+#[test]
+fn copy_once_compresses_a_large_gif_inside_the_temp_directory_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path()).unwrap();
+    let copy_once = tempfile::tempdir().unwrap();
+    let source = Rc::new(FakeSource::new(vec![b'x'; MAX_GIF_BYTES as usize + 1]));
+    let clipboard = Rc::new(FakeClipboard::new());
+    let runner = TestRunner::new(ActionKind::Write(b"compressed".to_vec()));
+    let mut runtime = runtime(state(
+        vec![search_result("cat")],
+        library,
+        source,
+        clipboard.clone(),
+        runner.clone(),
+        copy_once.path().to_path_buf(),
+    ));
+
+    press(&mut runtime, Action::CopyOnce);
+    execute(&mut runtime);
+
+    assert_eq!(footer_text(&runtime), app::STATUS_GIF_COPIED_ONCE);
+    let magick = runner.calls.lock().unwrap().clone();
+    assert_eq!(magick.len(), 1, "compression ran once");
+    let args = &magick[0].1;
+    assert!(
+        Path::new(&args[0]).starts_with(copy_once.path()),
+        "{args:?}"
+    );
+    assert!(
+        Path::new(args.last().unwrap()).starts_with(copy_once.path()),
+        "{args:?}"
+    );
+    let copied = clipboard.calls();
+    assert_eq!(copied.len(), 1);
+    assert!(copied[0].starts_with(copy_once.path()));
+    assert_eq!(fs::read(&copied[0]).unwrap(), b"compressed");
+    let in_library: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != MANIFEST_NAME)
+        .collect();
+    assert!(in_library.is_empty(), "library untouched: {in_library:?}");
+    assert!(runtime.state.library.as_ref().unwrap().entries().is_empty());
 }
 
 #[test]

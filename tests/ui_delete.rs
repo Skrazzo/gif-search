@@ -479,3 +479,105 @@ fn the_armed_hint_uses_a_custom_delete_binding() {
     );
     assert!(!footer.contains("Ctrl"), "no hard-coded default key");
 }
+
+/// Runs frames until the runtime clock reaches `t`.
+fn advance_to(runtime: &mut Runtime<AppState>, t: f64) {
+    while runtime.clock < t {
+        runtime.frame((t - runtime.clock).min(1.0 / 60.0));
+    }
+}
+
+/// Presses `action` and returns the window `[earliest, latest]` its handler's clock lies in.
+fn press_timed(runtime: &mut Runtime<AppState>, action: Action) -> (f64, f64) {
+    let before = runtime.clock;
+    press(runtime, action);
+    (before, runtime.clock)
+}
+
+#[test]
+fn the_armed_hint_lasts_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    variants(dir.path());
+    let mut runtime = render(start(dir.path()));
+
+    let (earliest, latest) = press_timed(&mut runtime, Action::Delete);
+
+    advance_to(&mut runtime, earliest + 2.0 - 0.1);
+    assert!(runtime.state.delete_armed.is_some(), "still armed");
+    assert!(footer_text(&runtime).contains(STATUS_DELETE_ARMED));
+    advance_to(&mut runtime, latest + 2.0 + 0.1);
+    assert!(runtime.state.delete_armed.is_none(), "expired");
+    assert_eq!(
+        footer_text(&runtime),
+        footer::hints(&runtime.state.config.keybinds, footer::Screen::Home)
+    );
+}
+
+#[test]
+fn the_cached_only_refusal_lasts_one_and_a_half_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    variants(dir.path());
+    let mut state = start(dir.path());
+    state.mode = Mode::Search;
+    state.query = TextEdit::new("cats");
+    state.search_query = "cats".to_string();
+    state.items = vec![GifResult {
+        id: "remote".to_string(),
+        title: "Remote".to_string(),
+        ..GifResult::default()
+    }];
+    let mut runtime = render(state);
+
+    let (earliest, latest) = press_timed(&mut runtime, Action::Delete);
+
+    advance_to(&mut runtime, earliest + 1.5 - 0.1);
+    assert_eq!(footer_text(&runtime), STATUS_DELETE_CACHED_ONLY);
+    advance_to(&mut runtime, latest + 1.5 + 0.1);
+    assert_eq!(
+        footer_text(&runtime),
+        footer::hints(&runtime.state.config.keybinds, footer::Screen::Search)
+    );
+}
+
+#[test]
+fn deleting_after_a_search_and_back_stays_on_home() {
+    let dir = tempfile::tempdir().unwrap();
+    variants(dir.path());
+    let mut runtime = render(start(dir.path()));
+    press(&mut runtime, Action::FocusSearch);
+    runtime.key(KeyEvent {
+        key: Key::Text("dogs".into()),
+        mods: Mods::default(),
+    });
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    advance(&mut runtime, 3);
+    assert_eq!(runtime.state.mode, Mode::Search, "the search ran");
+    for _ in 0..3 {
+        if runtime.state.mode == Mode::Home {
+            break;
+        }
+        press(&mut runtime, Action::Quit);
+    }
+    assert_eq!(runtime.state.mode, Mode::Home, "back on home");
+    let removed = runtime.state.visible_items()[runtime.state.selected].clone();
+
+    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete);
+    advance(&mut runtime, 10);
+
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(runtime.find("search").is_some() && runtime.find("grid").is_some());
+    assert!(runtime.find(&grid::cell_key(&removed)).is_none(), "deleted");
+    assert_eq!(
+        runtime.state.items.len(),
+        runtime.state.library.as_ref().unwrap().entries().len(),
+        "the grid shows the library"
+    );
+    assert_eq!(
+        footer_text(&runtime),
+        footer::hints(&runtime.state.config.keybinds, footer::Screen::Home)
+    );
+}

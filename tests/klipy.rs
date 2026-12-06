@@ -86,6 +86,15 @@ fn missing_urls_fallback_or_skip_as_specified() {
 }
 
 #[test]
+fn an_item_with_a_wrong_typed_field_is_skipped_not_the_page() {
+    let page = parse_search_response(include_str!("fixtures/wrong_types.json")).unwrap();
+
+    let ids: Vec<&str> = page.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["22"], "only the well-typed item survives");
+    assert!(page.has_next, "the page itself still parses");
+}
+
+#[test]
 fn an_empty_page_is_not_an_error() {
     let page = parse_search_response(include_str!("fixtures/empty.json")).unwrap();
     assert!(page.items.is_empty());

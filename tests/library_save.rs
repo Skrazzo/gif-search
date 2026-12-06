@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gif_search::command::{CommandError, CommandRunner};
+use gif_search::imaging::MAGICK_TIMEOUT;
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Media, Page};
 use gif_search::library::{
     COMPRESS_COLORS, COMPRESS_FUZZ, COMPRESS_MAX_WIDTH, Kind, Library, MAX_GIF_BYTES,
@@ -23,6 +24,8 @@ enum Action {
 
 struct TestRunner {
     calls: RefCell<Vec<(String, Vec<String>)>>,
+    /// The timeout each call was given, in call order.
+    timeouts: RefCell<Vec<Duration>>,
     /// One action per call; the last one repeats.
     actions: RefCell<VecDeque<Action>>,
 }
@@ -35,6 +38,7 @@ impl TestRunner {
     fn sequence(actions: Vec<Action>) -> Rc<Self> {
         Rc::new(Self {
             calls: RefCell::new(Vec::new()),
+            timeouts: RefCell::new(Vec::new()),
             actions: RefCell::new(actions.into()),
         })
     }
@@ -50,8 +54,9 @@ impl CommandRunner for TestRunner {
         program: &str,
         args: &[String],
         _stdin: &[u8],
-        _timeout: Duration,
+        timeout: Duration,
     ) -> Result<(), CommandError> {
+        self.timeouts.borrow_mut().push(timeout);
         self.calls
             .borrow_mut()
             .push((program.to_string(), args.to_vec()));
@@ -554,6 +559,45 @@ fn the_threshold_is_a_production_constant_and_small_means_no_magick() {
 #[test]
 fn the_spec_threshold_is_500_kib() {
     assert_eq!(MAX_GIF_BYTES, 500 * 1024);
+}
+
+/// Pins the spec's numbers: a changed constant must fail here, not pass every derived test.
+#[test]
+fn the_compression_passes_use_the_spec_settings() {
+    assert_eq!(
+        (COMPRESS_MAX_WIDTH, COMPRESS_COLORS, COMPRESS_FUZZ),
+        (380, 128, 5)
+    );
+    assert_eq!(
+        (
+            STRONG_COMPRESS_MAX_WIDTH,
+            STRONG_COMPRESS_COLORS,
+            STRONG_COMPRESS_FUZZ
+        ),
+        (280, 64, 10)
+    );
+    assert_eq!(STRONG_COMPRESS_ABOVE_BYTES, 1536 * 1024);
+}
+
+#[test]
+fn each_compression_pass_gets_the_full_magick_timeout() {
+    let (_dir, mut library) = library();
+    let source = FakeSource::new(vec![b'o'; BIG_ORIGINAL]);
+    let runner = TestRunner::sequence(vec![
+        Action::Write(vec![b'f'; OVER_STRONG]),
+        Action::Write(b"strong".to_vec()),
+    ]);
+
+    save_gif(
+        &mut library,
+        &source,
+        &result_at("big", "https://example.test/big.gif"),
+        runner.as_ref(),
+        1,
+    )
+    .unwrap();
+
+    assert_eq!(*runner.timeouts.borrow(), [MAGICK_TIMEOUT, MAGICK_TIMEOUT]);
 }
 
 #[test]

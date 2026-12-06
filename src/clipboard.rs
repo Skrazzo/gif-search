@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::command::{CommandError, CommandRunner};
 use crate::library::file_url;
-use crate::requirements::{Os, Session};
+use crate::requirements::{Os, Session, clipboard_hint};
 
 /// How long a clipboard tool may take before the copy is reported as failed.
 pub const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,7 +25,10 @@ pub enum ClipboardError {
 impl std::fmt::Display for ClipboardError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ClipboardError::Missing { tool } => write!(f, "{tool} is not installed"),
+            ClipboardError::Missing { tool } => match clipboard_hint(tool) {
+                Some(hint) => write!(f, "{tool} is not installed: {hint}"),
+                None => write!(f, "{tool} is not installed"),
+            },
             ClipboardError::Failed { tool, message } => write!(f, "{tool} failed: {message}"),
         }
     }

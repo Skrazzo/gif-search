@@ -10,7 +10,7 @@ Each action takes one combo string or an array of combo strings.
   or `/`.
 - Matching is exact: `ctrl+h` does not match a bare `h` or `ctrl+shift+h`. Off macOS, either
   Ctrl or Cmd satisfies a `ctrl` binding; a binding written with `cmd` only matches on macOS.
-- An invalid binding, an unknown modifier or key, or the same combo bound to two actions is a
+- An invalid binding, an unknown action name, modifier or key, or the same combo bound to two actions is a
   startup error naming the problem; the app does not silently ignore it.
 
 ## Actions
@@ -31,11 +31,14 @@ Each action takes one combo string or an array of combo strings.
 | `focus_search` | `"/"` | Focus the search field from the grid. |
 | `quit` | `"esc"` | Quit when the grid has focus; go back from Klipy results or the import screen. |
 
+The search field always leaves focus on the Escape key itself, whatever `quit` is bound to: a
+text field keeps printable keys for typing, so it cannot hand them to an action.
+
 Defaults stay `ctrl`-based on every platform. Footer hints are rendered from whatever is
 configured here, translated to the platform's symbols (`⌃⇧↵` on macOS,
 `Ctrl+Shift+Enter` on Linux). The footer shows only the bindings that apply on the current
-screen, each key in brackets: home lists delete, rename and import, Klipy results hide them, and the
-import screen shows move, `delete` as "remove" and `quit` as "back".
+screen, each key in brackets: home lists delete, rename and import, Klipy results hide them and show
+`quit` as "back", and the import screen shows move, `delete` as "remove" and `quit` as "back".
 
 ## Example
 

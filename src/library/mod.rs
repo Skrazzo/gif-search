@@ -51,7 +51,9 @@ impl std::fmt::Display for SaveError {
         match self {
             SaveError::Download(error) => write!(f, "Could not download GIF: {error}"),
             SaveError::Library(error) => error.fmt(f),
-            SaveError::Imaging(error) => write!(f, "Could not create image: {error}"),
+            SaveError::Imaging(error) => {
+                write!(f, "{}: {error}", crate::app::STATUS_IMAGE_FAILED)
+            }
         }
     }
 }

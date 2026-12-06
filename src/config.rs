@@ -50,21 +50,26 @@ pub enum ConfigError {
         message: String,
     },
     InvalidValue {
+        path: PathBuf,
         key: String,
         expected: &'static str,
     },
     InvalidColour {
+        path: PathBuf,
         role: String,
         value: String,
     },
     InvalidKeybinding {
+        path: PathBuf,
         value: String,
         message: String,
     },
     UnknownAction {
+        path: PathBuf,
         action: String,
     },
     DuplicateBinding {
+        path: PathBuf,
         combo: String,
         first: String,
         second: String,
@@ -80,28 +85,51 @@ impl std::fmt::Display for ConfigError {
             ConfigError::Malformed { path, message } => {
                 write!(f, "{} is not valid TOML: {message}", path.display())
             }
-            ConfigError::InvalidValue { key, expected } => {
-                write!(f, "invalid {key:?}: expected {expected}")
-            }
-            ConfigError::InvalidColour { role, value } => {
+            ConfigError::InvalidValue {
+                path,
+                key,
+                expected,
+            } => {
                 write!(
                     f,
-                    "invalid colour for {role:?}: {value:?} (expected #rrggbb)"
+                    "{}: invalid {key:?}: expected {expected}",
+                    path.display()
                 )
             }
-            ConfigError::InvalidKeybinding { value, message } => {
-                write!(f, "invalid keybinding {value:?}: {message}")
+            ConfigError::InvalidColour { path, role, value } => {
+                write!(
+                    f,
+                    "{}: invalid colour for {role:?}: {value:?} (expected #rrggbb)",
+                    path.display()
+                )
             }
-            ConfigError::UnknownAction { action } => {
-                write!(f, "unknown keybinding action {action:?}")
+            ConfigError::InvalidKeybinding {
+                path,
+                value,
+                message,
+            } => {
+                write!(
+                    f,
+                    "{}: invalid keybinding {value:?}: {message}",
+                    path.display()
+                )
+            }
+            ConfigError::UnknownAction { path, action } => {
+                write!(
+                    f,
+                    "{}: unknown keybinding action {action:?}",
+                    path.display()
+                )
             }
             ConfigError::DuplicateBinding {
+                path,
                 combo,
                 first,
                 second,
             } => write!(
                 f,
-                "duplicate keybinding {combo:?}: {first:?} and {second:?} both use it"
+                "{}: duplicate keybinding {combo:?}: {first:?} and {second:?} both use it",
+                path.display()
             ),
         }
     }
@@ -150,8 +178,8 @@ impl Config {
             }
         };
 
-        let changed = seed(&mut document)?;
-        let config = read_config(&document, env)?;
+        let changed = seed(&mut document, path)?;
+        let config = read_config(&document, path, env)?;
         if !existed || changed {
             write(path, &document)?;
         }
@@ -225,7 +253,7 @@ fn default_document() -> DocumentMut {
 
 /// Inserts every missing key/role/action and clamps `per_page`. Returns whether the document
 /// changed and therefore needs writing.
-fn seed(document: &mut DocumentMut) -> Result<bool, ConfigError> {
+fn seed(document: &mut DocumentMut, path: &Path) -> Result<bool, ConfigError> {
     let mut changed = false;
 
     match document.get("per_page") {
@@ -235,6 +263,7 @@ fn seed(document: &mut DocumentMut) -> Result<bool, ConfigError> {
         }
         Some(item) => {
             let raw = item.as_integer().ok_or_else(|| ConfigError::InvalidValue {
+                path: path.to_path_buf(),
                 key: "per_page".to_string(),
                 expected: "an integer",
             })?;
@@ -251,7 +280,7 @@ fn seed(document: &mut DocumentMut) -> Result<bool, ConfigError> {
         changed = true;
     }
     {
-        let table = table_like_mut(document, "colors")?;
+        let table = table_like_mut(document, "colors", path)?;
         for (role, hex) in palette::DEFAULTS {
             if table.get(role).is_none() {
                 table.insert(role, value(hex));
@@ -265,7 +294,7 @@ fn seed(document: &mut DocumentMut) -> Result<bool, ConfigError> {
         changed = true;
     }
     {
-        let table = table_like_mut(document, "keybinds")?;
+        let table = table_like_mut(document, "keybinds", path)?;
         for (name, combos) in crate::keybinds::DEFAULTS {
             if table.get(name).is_none() {
                 table.insert(name, default_combos_item(combos));
@@ -280,11 +309,13 @@ fn seed(document: &mut DocumentMut) -> Result<bool, ConfigError> {
 fn table_like_mut<'a>(
     document: &'a mut DocumentMut,
     key: &str,
+    path: &Path,
 ) -> Result<&'a mut dyn toml_edit::TableLike, ConfigError> {
     document
         .get_mut(key)
         .and_then(Item::as_table_like_mut)
         .ok_or_else(|| ConfigError::InvalidValue {
+            path: path.to_path_buf(),
             key: key.to_string(),
             expected: "a table",
         })
@@ -292,12 +323,14 @@ fn table_like_mut<'a>(
 
 fn read_config(
     document: &DocumentMut,
+    path: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Config, ConfigError> {
     let per_page = document
         .get("per_page")
         .and_then(Item::as_integer)
         .ok_or_else(|| ConfigError::InvalidValue {
+            path: path.to_path_buf(),
             key: "per_page".to_string(),
             expected: "an integer",
         })? as u32;
@@ -307,6 +340,7 @@ fn read_config(
         Some(item) => Some(
             item.as_str()
                 .ok_or_else(|| ConfigError::InvalidValue {
+                    path: path.to_path_buf(),
                     key: "api_key".to_string(),
                     expected: "a string",
                 })?
@@ -315,13 +349,14 @@ fn read_config(
     };
     let api_key = env("KLIPY_API_KEY")
         .filter(|value| !value.is_empty())
-        .or(file_key);
+        .or(file_key.filter(|value| !value.trim().is_empty()));
 
     let library_path = match document.get("library_path") {
         None => None,
         Some(item) => Some(
             item.as_str()
                 .ok_or_else(|| ConfigError::InvalidValue {
+                    path: path.to_path_buf(),
                     key: "library_path".to_string(),
                     expected: "a string",
                 })?
@@ -329,8 +364,8 @@ fn read_config(
         ),
     };
 
-    let colors = read_colors(document)?;
-    let keybinds = read_keybinds(document)?;
+    let colors = read_colors(document, path)?;
+    let keybinds = read_keybinds(document, path)?;
 
     Ok(Config {
         api_key,
@@ -341,11 +376,12 @@ fn read_config(
     })
 }
 
-fn read_colors(document: &DocumentMut) -> Result<Palette, ConfigError> {
+fn read_colors(document: &DocumentMut, path: &Path) -> Result<Palette, ConfigError> {
     let table = document
         .get("colors")
         .and_then(Item::as_table_like)
         .ok_or_else(|| ConfigError::InvalidValue {
+            path: path.to_path_buf(),
             key: "colors".to_string(),
             expected: "a table",
         })?;
@@ -353,14 +389,17 @@ fn read_colors(document: &DocumentMut) -> Result<Palette, ConfigError> {
     let mut palette = Palette::default();
     for (role, default_hex) in palette::DEFAULTS {
         let item = table.get(role).ok_or_else(|| ConfigError::InvalidColour {
+            path: path.to_path_buf(),
             role: role.to_string(),
             value: default_hex.to_string(),
         })?;
         let raw = item.as_str().ok_or_else(|| ConfigError::InvalidColour {
+            path: path.to_path_buf(),
             role: role.to_string(),
             value: item.to_string(),
         })?;
         let color = palette::parse_hex(raw).map_err(|_| ConfigError::InvalidColour {
+            path: path.to_path_buf(),
             role: role.to_string(),
             value: raw.to_string(),
         })?;
@@ -369,11 +408,12 @@ fn read_colors(document: &DocumentMut) -> Result<Palette, ConfigError> {
     Ok(palette)
 }
 
-fn read_keybinds(document: &DocumentMut) -> Result<Keybinds, ConfigError> {
+fn read_keybinds(document: &DocumentMut, path: &Path) -> Result<Keybinds, ConfigError> {
     let table = document
         .get("keybinds")
         .and_then(Item::as_table_like)
         .ok_or_else(|| ConfigError::InvalidValue {
+            path: path.to_path_buf(),
             key: "keybinds".to_string(),
             expected: "a table",
         })?;
@@ -381,6 +421,7 @@ fn read_keybinds(document: &DocumentMut) -> Result<Keybinds, ConfigError> {
     for (name, _) in table.iter() {
         if Action::from_name(name).is_none() {
             return Err(ConfigError::UnknownAction {
+                path: path.to_path_buf(),
                 action: name.to_string(),
             });
         }
@@ -392,18 +433,21 @@ fn read_keybinds(document: &DocumentMut) -> Result<Keybinds, ConfigError> {
         let item = table
             .get(action.name())
             .ok_or_else(|| ConfigError::InvalidValue {
+                path: path.to_path_buf(),
                 key: action.name().to_string(),
                 expected: "a combo string or an array of them",
             })?;
-        let raw = combos_from(item, action.name())?;
+        let raw = combos_from(item, action.name(), path)?;
         let mut combos = Vec::with_capacity(raw.len());
         for value in raw {
             let combo = Combo::parse(&value).map_err(|error| ConfigError::InvalidKeybinding {
+                path: path.to_path_buf(),
                 value: value.clone(),
                 message: error.to_string(),
             })?;
             if let Some(first) = seen.get(&combo) {
                 return Err(ConfigError::DuplicateBinding {
+                    path: path.to_path_buf(),
                     combo: combo.render_on(Platform::Linux),
                     first: first.name().to_string(),
                     second: action.name().to_string(),
@@ -417,7 +461,7 @@ fn read_keybinds(document: &DocumentMut) -> Result<Keybinds, ConfigError> {
     Ok(keybinds)
 }
 
-fn combos_from(item: &Item, key: &str) -> Result<Vec<String>, ConfigError> {
+fn combos_from(item: &Item, key: &str, path: &Path) -> Result<Vec<String>, ConfigError> {
     if let Some(combo) = item.as_str() {
         return Ok(vec![combo.to_string()]);
     }
@@ -425,17 +469,18 @@ fn combos_from(item: &Item, key: &str) -> Result<Vec<String>, ConfigError> {
         let mut combos = Vec::with_capacity(array.len());
         for value in array {
             let Value::String(combo) = value else {
-                return Err(invalid_binding(key));
+                return Err(invalid_binding(key, path));
             };
             combos.push(combo.value().to_string());
         }
         return Ok(combos);
     }
-    Err(invalid_binding(key))
+    Err(invalid_binding(key, path))
 }
 
-fn invalid_binding(key: &str) -> ConfigError {
+fn invalid_binding(key: &str, path: &Path) -> ConfigError {
     ConfigError::InvalidValue {
+        path: path.to_path_buf(),
         key: key.to_string(),
         expected: "a combo string or an array of them",
     }

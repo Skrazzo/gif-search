@@ -49,6 +49,7 @@ fn invalid_hex_is_rejected_naming_role_and_value() {
             ConfigError::InvalidColour {
                 role,
                 value: rejected,
+                ..
             } => {
                 assert_eq!(role, "accent");
                 assert_eq!(rejected, value);

@@ -383,12 +383,16 @@ fn a_magick_failure_reports_could_not_create_image_and_leaves_nothing() {
     press(&mut runtime, Action::CopyImage);
     execute(&mut runtime);
 
-    let status = footer_text(&runtime);
-    assert!(
-        status.starts_with(app::STATUS_IMAGE_FAILED),
-        "status starts with the image failure copy: {status}"
+    let error = CommandError::Failed {
+        program: "magick".to_string(),
+        status: 1,
+        stderr: "no webp delegate".to_string(),
+    };
+    assert_eq!(
+        footer_text(&runtime),
+        format!("{}: {error}", app::STATUS_IMAGE_FAILED),
+        "the image failure copy appears once, before the reason"
     );
-    assert!(status.contains("no webp delegate"), "{status}");
     assert!(!runtime.state.quit_requested);
     assert!(runtime.state.library.as_ref().unwrap().entries().is_empty());
     assert!(clipboard.calls().is_empty());
@@ -423,9 +427,14 @@ fn an_image_clipboard_failure_names_the_tool_and_removes_the_copy_once_file() {
     press(&mut runtime, Action::CopyImageOnce);
     execute(&mut runtime);
 
-    let status = footer_text(&runtime);
-    assert!(status.starts_with(app::STATUS_IMAGE_FAILED), "{status}");
-    assert!(status.contains("wl-copy"), "{status}");
+    let error = ClipboardError::Missing {
+        tool: "wl-copy".to_string(),
+    };
+    assert_eq!(
+        footer_text(&runtime),
+        error.to_string(),
+        "a clipboard failure is not an image failure"
+    );
     assert!(!runtime.state.quit_requested);
     let leftovers: Vec<_> = fs::read_dir(copy_once.path())
         .unwrap()
@@ -477,4 +486,53 @@ fn an_already_cached_webp_copies_with_zero_source_calls() {
     let path = &clipboard.calls()[0];
     assert!(path.starts_with(runtime.state.library.as_ref().unwrap().dir()));
     assert_eq!(fs::read(path).unwrap(), webp);
+}
+
+#[test]
+fn copying_a_cached_webp_again_moves_it_to_the_front() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let webp = fs::read(fixture("still.webp")).unwrap();
+    for (id, added_at) in [("cat", 1), ("dog", 2)] {
+        library
+            .add_bytes(
+                id,
+                id,
+                Kind::Webp,
+                70,
+                50,
+                Source::Remote,
+                added_at,
+                false,
+                &webp,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        library.entries()[0].id,
+        "dog",
+        "the setup has cat behind dog"
+    );
+    let cat = local_item(&library, library.find("cat", Kind::Webp).unwrap());
+    let mut runtime = runtime(state(
+        vec![cat],
+        Mode::Home,
+        library,
+        Rc::new(FakeSource::new(b"unused".to_vec())),
+        Rc::new(FakeClipboard::new()),
+        TestRunner::new(ActionKind::Write(Vec::new())),
+        dir.path().join("copy-once"),
+    ));
+
+    press(&mut runtime, Action::CopyImage);
+    execute(&mut runtime);
+
+    assert_eq!(footer_text(&runtime), app::STATUS_IMAGE_COPIED);
+    let order: Vec<_> = Library::open(dir.path())
+        .unwrap()
+        .entries()
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+    assert_eq!(order, ["cat", "dog"], "read back from disk");
 }

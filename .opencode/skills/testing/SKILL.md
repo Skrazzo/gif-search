@@ -110,8 +110,7 @@ Read `mutants.out/missed.txt`. (`/mutants.out` is gitignored; it is never commit
 | JSON/TOML fixtures | `tests/fixtures/` (committed, small) |
 
 One integration test file per area, named after the area (`tests/config.rs`,
-`tests/keybinds.rs`, `tests/klipy.rs`, `tests/ui_search.rs`, …), matching the test
-inventory in `docs/phase-1-todo.md`.
+`tests/keybinds.rs`, `tests/klipy.rs`, `tests/ui_search.rs`, …).
 
 ## Config tests (`tests/config.rs`)
 
@@ -128,6 +127,10 @@ inventory in `docs/phase-1-todo.md`.
 - `toml_edit` preserves comments, key order and formatting through seeding; only missing
   keys are appended. A second load must not rewrite the file.
 - Comparing a slice to a literal: `assert_eq!(keybinds.get(Action::Copy), ["x".to_string()].as_slice())`.
+- `config::default_path()` reads the process `HOME`, so its test re-runs its own test binary
+  (`current_exe()`, `--exact <name>`) with `HOME`/`XDG_CONFIG_HOME` set on the child only and
+  asserts the child printed `1 passed` (a filter matching nothing also exits 0). Never call
+  `std::env::set_var` in a test.
 
 ## Keybinding tests (`tests/keybinds.rs`)
 
@@ -164,7 +167,7 @@ inventory in `docs/phase-1-todo.md`.
   because duplicate bindings are a config error. On a rebound key, assert the new bracket is
   present and the default one is absent.
 - Per-screen footer (T6): home lists move/copy/copy once/image/image once/delete/rename/import/
-  search/quit; Klipy results hide delete, rename and import; import lists move, delete ("remove") and quit
+  search/quit; Klipy results hide delete, rename and import and label quit "back"; import lists move, delete ("remove") and quit
   ("back"): assert exactly six `[` in the text and each rebound combo present. The base `footer-hints` colour stays muted; bracket accent spans are not in
   `ElementInfo`, so check them in a snapshot.
 
@@ -176,6 +179,8 @@ inventory in `docs/phase-1-todo.md`.
 - `XDG_STATE_HOME` wins over `HOME/.local/state`; the default directory name comes from
   `library::paths::DEFAULT_NAME`, not a literal.
 - Unwritable-directory tests chmod to `0o555` and restore `0o755` before the tempdir drops.
+  Writability is probed by creating a file, so `0o575` (others may write, the owner may not) is
+  refused too; these tests assume a non-root user, as root bypasses mode bits.
 
 ## Manifest tests (`tests/manifest.rs`)
 
@@ -280,9 +285,10 @@ inventory in `docs/phase-1-todo.md`.
   `grid` key, `import-grid`/`import-drop` present, `import-choose` **absent** (import is
   drag-and-drop only), and `footer-hints` still there.
 - Drop files headlessly with `rt.drop_files(paths, Some((x, y)))` at
-  `rt.find("import-drop")`; a `.txt` in the same drag is filtered by `accepts_extensions` and
-  never reaches the queue. Also call `state.add_import_files(&[txt])` directly to prove the
-  queue's own extension guard (a portal can bypass the filter).
+  `rt.find("import-drop")`; a `.txt` in the same drag is filtered by `accepts_extensions`, reaches
+  `on_drop_rejected` instead, and is counted as skipped (`AppState::import_skipped_total`), never
+  queued. Also call `state.add_import_files(&[txt])` directly to prove the queue's own extension
+  guard (a portal can bypass the filter).
 - The dropped files are the shared grid (`import-grid`), so decode counts follow the media-window
   tests: for 200 files assert `requested` grew by exactly the files in
   `media::window(grid_viewport_h, scroll_y, rows, media::row_height(grid_width))` rows (rows =
@@ -337,6 +343,8 @@ inventory in `docs/phase-1-todo.md`.
 - Cancellation: any movement press clears `delete_armed` and restores `footer::hints`;
   advancing `DELETE_ARM_SECONDS * 60 + 5` frames expires it. Assert a following delete only
   arms again (entry count unchanged).
+- Durations are pinned to the spec's 2 s / 1.5 s as literals: `press_timed` brackets the
+  handler's clock, `advance_to` runs to 0.1 s before (still shown) and after (hints back).
 - Refusal: seed `Mode::Search` with a `GifResult` without a file, press delete, and assert
   `state.status == Some(STATUS_DELETE_CACHED_ONLY)`; after
   `REFUSED_SECONDS * 60 + 5` frames the hints are back.
@@ -445,8 +453,9 @@ inventory in `docs/phase-1-todo.md`.
   inherited pipe descriptors open, so `wait_with_output` used to hang until the daemon exited.
   `wait_with_timeout` returns the `ExitStatus`, then the runner reads/removes the stderr file.
 - Unix regression tests use `sh -c`: one exits 3 with stderr (`echo boom >&2`), one starts
-  `sleep 2 &`; assert the runner returns in under a second. This is the only test that spawns a
-  real process and it never runs a clipboard tool or `magick`.
+  `sleep 2 &`; assert the runner returns in under a second. Apart from the `default_path` child
+  run above, this is the only test that spawns a process, and it never runs a clipboard tool or
+  `magick`.
 
 ## Copy UI tests (`tests/ui_copy.rs`)
 
@@ -470,8 +479,10 @@ inventory in `docs/phase-1-todo.md`.
   extension or ImageMagick cannot infer the encoder — `temp_path(dir, "first-frame.webp")`.
 - The fake runner writes a real fixture WebP; then assert the copied file equals it and the
   manifest holds both `cell-<id>-gif` and `cell-<id>-webp` entries.
-- `STATUS_IMAGE_FAILED` is the prefix of the failure footer (`Could not create image: …`); a
-  failed encode leaves no manifest entry, no clipboard call, and no temp file.
+- `STATUS_IMAGE_FAILED` prefixes an encode failure exactly once (`Could not create image: …`,
+  from `SaveError::Imaging`); a clipboard failure shows the clipboard error alone. Assert the
+  whole footer with `assert_eq!`. A failed encode leaves no manifest entry, no clipboard call, and
+  no temp file.
 - Cached WebP: seed the library with `Kind::Webp`, then `copy_image` must make zero
   `GifSource::download` calls and zero magick calls.
 
@@ -501,7 +512,10 @@ inventory in `docs/phase-1-todo.md`.
 - Build the expected magick argv from `COMPRESS_FUZZ`, `COMPRESS_MAX_WIDTH` and `COMPRESS_COLORS`.
   The fake writes its canned bytes to the last argv path; for larger/empty/timeout cases it
   returns or writes the wrong thing and the test asserts the original bytes survive.
-- Threshold tests use `MAX_GIF_BYTES` exactly and +1; never write `500 * 1024`.
+- Threshold tests use `MAX_GIF_BYTES` exactly and +1; never write `500 * 1024` there. The spec
+  numbers themselves (500 KiB, both passes' width/colours/fuzz, 1.5 MiB) are pinned as literals
+  in their own tests only. `TestRunner.timeouts` records each call's timeout: every pass gets the
+  full `MAGICK_TIMEOUT`.
 - The second pass: `TestRunner::sequence` gives one action per magick call (the last repeats).
   `save_big(first, second)` starts from an original over `STRONG_COMPRESS_ABOVE_BYTES`
   (`BIG_ORIGINAL`) and returns the stored bytes, the calls and the stored `compression_failed`;
@@ -562,6 +576,10 @@ inventory in `docs/phase-1-todo.md`.
   explicit click.
 - Pagination tests loop a bounded number of frames, then assert the exact call list; do not
   poll forever.
+- `Loading more gifs…` is visible on the frame where `state.request` holds page 2 and the source
+  has seen one call; step frames until then. `request` is a single slot, so removing its
+  `request.is_some()` guard in `request_next_page` is an equivalent mutant today; the
+  repeated-visibility test guards against a future request queue.
 
 ## Scripted end-to-end pass (`--script`)
 

@@ -794,3 +794,158 @@ fn the_home_screen_shows_empty_hints_when_the_library_is_empty() {
     assert!(runtime.find("search").is_some());
     assert!(footer_text(&runtime).contains('['));
 }
+
+fn rebind(state: &mut AppState, action: Action, combo: &str) {
+    state
+        .config
+        .keybinds
+        .set(action, vec![Combo::parse(combo).unwrap()]);
+}
+
+#[test]
+fn a_rebound_quit_quits_from_home_and_escape_no_longer_does() {
+    let mut state = state_with(vec![item("a", "Cat")]);
+    rebind(&mut state, Action::Quit, "q");
+    let mut runtime = runtime(state);
+    click(&mut runtime, "cell-a");
+
+    key(&mut runtime, Key::Escape, Mods::default());
+    assert!(!runtime.state.quit_requested, "Escape is no longer quit");
+
+    key(&mut runtime, Key::Text("q".into()), Mods::default());
+    assert!(runtime.state.quit_requested, "the rebound quit quits");
+}
+
+#[test]
+fn a_rebound_quit_key_types_into_the_search_field() {
+    let mut state = state_with(vec![item("a", "Cat")]);
+    rebind(&mut state, Action::Quit, "q");
+    let mut runtime = runtime(state);
+    click(&mut runtime, "search");
+
+    key(&mut runtime, Key::Text("q".into()), Mods::default());
+
+    assert_eq!(runtime.state.query.text, "q");
+    assert!(!runtime.state.quit_requested);
+}
+
+#[test]
+fn escape_bound_to_another_action_runs_that_action() {
+    let mut state = state_with(vec![item("a", "Cat")]);
+    rebind(&mut state, Action::Quit, "q");
+    rebind(&mut state, Action::FocusSearch, "esc");
+    let mut runtime = runtime(state);
+    click(&mut runtime, "cell-a");
+
+    key(&mut runtime, Key::Escape, Mods::default());
+
+    assert_eq!(runtime.presented_focus_key().as_deref(), Some("search"));
+    assert!(!runtime.state.quit_requested);
+}
+
+#[test]
+fn the_focus_search_binding_focuses_the_search_field_in_an_empty_library() {
+    let mut runtime = runtime(state_with(Vec::new()));
+    assert_eq!(runtime.presented_focus_key(), Some("grid"));
+
+    let combo = runtime.state.config.keybinds.get(Action::FocusSearch)[0].clone();
+    press(&mut runtime, key_event(&combo));
+
+    assert_eq!(runtime.presented_focus_key(), Some("search"));
+}
+
+#[test]
+fn arrow_keys_in_the_search_field_never_move_the_selection() {
+    let mut runtime = runtime(state_with(items(3)));
+    let bindings = runtime.state.config.keybinds.clone();
+    let arrows: Vec<Combo> = [
+        Action::MoveLeft,
+        Action::MoveRight,
+        Action::MoveUp,
+        Action::MoveDown,
+    ]
+    .into_iter()
+    .flat_map(|action| bindings.get(action).to_vec())
+    .filter(|combo| {
+        matches!(
+            combo.key,
+            ComboKey::Left | ComboKey::Right | ComboKey::Up | ComboKey::Down
+        )
+    })
+    .collect();
+    assert_eq!(arrows.len(), 4, "every direction has an arrow binding");
+    click(&mut runtime, "cell-i1");
+    click(&mut runtime, "search");
+
+    for combo in arrows {
+        press(&mut runtime, key_event(&combo));
+        assert_eq!(runtime.state.selected, 1, "{} moved", combo.render());
+        assert_eq!(runtime.presented_focus_key(), Some("search"));
+    }
+}
+
+/// Moves the selection down six rows and checks the selected box is inside the grid viewport.
+fn assert_selection_scrolls_into_view(mut runtime: Runtime<AppState>) {
+    let first = grid::cell_key(&runtime.state.items[0]);
+    click(&mut runtime, &first);
+    let down = runtime.state.config.keybinds.get(Action::MoveDown)[0].clone();
+    for _ in 0..6 {
+        press(&mut runtime, key_event(&down));
+    }
+    for _ in 0..20 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(
+        runtime.state.selected,
+        6 * grid::columns(runtime.state.grid_width)
+    );
+    let selected = runtime.state.visible_items()[runtime.state.selected].clone();
+    let cell = rect(&runtime, &grid::box_key(&selected));
+    let viewport = rect(&runtime, "grid");
+    assert!(runtime.state.scroll_y > 0.0, "the grid scrolled");
+    assert!(
+        cell[1] >= viewport[1] - 0.5 && cell[1] + cell[3] <= viewport[1] + viewport[3] + 0.5,
+        "the selected box is inside the viewport: {cell:?} in {viewport:?}"
+    );
+}
+
+#[test]
+fn the_home_selection_stays_scrolled_into_view() {
+    assert_selection_scrolls_into_view(runtime(state_with(items(40))));
+}
+
+#[test]
+fn the_search_selection_stays_scrolled_into_view() {
+    assert_selection_scrolls_into_view(runtime(AppState {
+        mode: Mode::Search,
+        query: TextEdit::new("cats"),
+        search_query: "cats".to_string(),
+        ..state_with(items(40))
+    }));
+}
+
+#[test]
+fn selecting_a_cell_keeps_every_box_size_and_position() {
+    let mut runtime = runtime(state_with(items(6)));
+    resize(&mut runtime, app::WINDOW_SIZE.0);
+    let boxes = |runtime: &Runtime<AppState>| -> Vec<[f32; 4]> {
+        runtime
+            .state
+            .items
+            .iter()
+            .map(|item| rect(runtime, &grid::box_key(item)))
+            .collect()
+    };
+    let before = boxes(&runtime);
+    assert_eq!(runtime.state.selected, 0);
+
+    let right = runtime.state.config.keybinds.get(Action::MoveRight)[0].clone();
+    press(&mut runtime, key_event(&right));
+    for _ in 0..30 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    assert_eq!(runtime.state.selected, 1);
+    assert_eq!(boxes(&runtime), before);
+}

@@ -79,6 +79,19 @@ impl Env {
     }
 }
 
+const WL_CLIPBOARD_HINT: &str =
+    "install wl-clipboard (e.g. `pacman -S wl-clipboard` or `apt install wl-clipboard`)";
+const XCLIP_HINT: &str = "install xclip or xsel (e.g. `pacman -S xclip` or `apt install xclip`)";
+
+/// How to install a clipboard tool the app runs, by its program name.
+pub fn clipboard_hint(tool: &str) -> Option<&'static str> {
+    match tool {
+        "wl-copy" => Some(WL_CLIPBOARD_HINT),
+        "xclip" | "xsel" => Some(XCLIP_HINT),
+        _ => None,
+    }
+}
+
 /// Checks the hard startup requirements; every missing tool is reported in a stable order.
 pub fn check(env: &Env) -> Result<(), Vec<MissingTool>> {
     let mut missing = Vec::new();
@@ -96,7 +109,7 @@ pub fn check(env: &Env) -> Result<(), Vec<MissingTool>> {
                 if !has(env, "wl-copy") {
                     missing.push(MissingTool {
                         name: "wl-copy",
-                        hint: "install wl-clipboard (e.g. `pacman -S wl-clipboard` or `apt install wl-clipboard`)",
+                        hint: WL_CLIPBOARD_HINT,
                     });
                 }
             }
@@ -104,7 +117,7 @@ pub fn check(env: &Env) -> Result<(), Vec<MissingTool>> {
                 if !has(env, "xclip") && !has(env, "xsel") {
                     missing.push(MissingTool {
                         name: "xclip or xsel",
-                        hint: "install xclip or xsel (e.g. `pacman -S xclip` or `apt install xclip`)",
+                        hint: XCLIP_HINT,
                     });
                 }
             }

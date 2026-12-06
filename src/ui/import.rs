@@ -9,7 +9,7 @@ use rune::{
     text,
 };
 
-use crate::app::AppState;
+use crate::app::{AppState, STATUS_SKIPPED};
 use crate::theme::{Palette, RADIUS};
 use crate::ui::grid;
 
@@ -47,6 +47,12 @@ pub fn view(state: &AppState, colors: Palette) -> El {
         .accepts_extensions(EXTENSIONS)
         .drop_feedback(|_: &AppState, _: &rune::DropInfo<'_>| drop_feedback())
         .on_drop_files(
+            |state: &mut AppState, files: &[std::path::PathBuf], _tx: &mut Tx| {
+                state.add_import_files(files);
+            },
+        )
+        // Files the filter refuses still reach the queue's guard, which counts them as skipped.
+        .on_drop_rejected(
             |state: &mut AppState, files: &[std::path::PathBuf], _tx: &mut Tx| {
                 state.add_import_files(files);
             },
@@ -142,9 +148,10 @@ pub fn view(state: &AppState, colors: Palette) -> El {
                 ),
         );
     }
-    if state.import_skipped > 0 {
+    let skipped = state.import_skipped_total();
+    if skipped > 0 {
         controls = controls.child(
-            text(format!("{} skipped", state.import_skipped))
+            text(format!("{skipped} {STATUS_SKIPPED}"))
                 .key("import-skipped")
                 .font(type_::LABEL)
                 .color(colors.danger),

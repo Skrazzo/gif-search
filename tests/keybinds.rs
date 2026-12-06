@@ -111,6 +111,7 @@ fn duplicate_bindings_across_actions_are_an_error_naming_both() {
             combo,
             first,
             second,
+            ..
         } => {
             assert_eq!(combo, "X");
             assert_eq!((first.as_str(), second.as_str()), ("copy", "copy_once"));
@@ -131,7 +132,7 @@ fn unknown_action_name_is_an_error() {
     let err = Config::load_with_env(&path, &no_env).unwrap_err();
 
     match &err {
-        ConfigError::UnknownAction { action } => assert_eq!(action, "fly"),
+        ConfigError::UnknownAction { action, .. } => assert_eq!(action, "fly"),
         other => panic!("expected UnknownAction, got {other:?}"),
     }
 }

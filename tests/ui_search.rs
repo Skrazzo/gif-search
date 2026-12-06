@@ -541,6 +541,17 @@ fn the_search_footer_hides_delete_rename_and_import() {
     }
 }
 
+#[test]
+fn the_search_footer_labels_quit_as_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = search_with_library(dir.path(), vec![item("remote")]);
+    let hints = footer_text(&runtime);
+    let quit = runtime.state.config.keybinds.get(Action::Quit)[0].render();
+
+    assert!(hints.contains(&format!("[{quit}] back")), "{hints:?}");
+    assert!(!hints.contains(&format!("[{quit}] quit")), "{hints:?}");
+}
+
 /// A search-mode runtime over a throwaway library holding one saved item, with the first
 /// result focused.
 fn search_with_library(dir: &Path, items: Vec<GifResult>) -> Runtime<AppState> {
@@ -663,4 +674,147 @@ fn three_escapes_from_a_klipy_query_reach_quit() {
         frame(&mut runtime);
     }
     assert!(runtime.state.quit_requested, "Esc 3 quits");
+}
+
+#[test]
+fn a_rebound_quit_goes_back_from_klipy_results_and_escape_no_longer_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = search_with_library(dir.path(), vec![item("remote")]);
+    runtime.update(|state, _| {
+        state
+            .config
+            .keybinds
+            .set(Action::Quit, vec![Combo::parse("q").unwrap()]);
+    });
+    frame(&mut runtime);
+    assert_eq!(
+        runtime.presented_focus_key().as_deref(),
+        Some("cell-remote")
+    );
+
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    frame(&mut runtime);
+    assert_eq!(runtime.state.mode, Mode::Search, "Escape is no longer back");
+
+    runtime.key(KeyEvent {
+        key: Key::Text("q".into()),
+        mods: Mods::default(),
+    });
+    frame(&mut runtime);
+    assert_eq!(runtime.state.mode, Mode::Home, "the rebound quit goes back");
+    assert!(!runtime.state.quit_requested);
+}
+
+#[test]
+fn the_search_box_keeps_focus_while_page_one_loads() {
+    let fake = Rc::new(FakeSource::new(vec![Ok(page(&["a"], false))]));
+    let mut runtime = runtime_with(fake.clone(), "cats");
+
+    press_enter(&mut runtime);
+
+    assert!(fake.calls().is_empty(), "page 1 has not run yet");
+    assert!(footer_text(&runtime).contains("Searching “cats”…"));
+    assert_eq!(runtime.presented_focus_key(), Some("search"));
+}
+
+#[test]
+fn loading_more_shows_between_the_page_two_request_and_its_arrival() {
+    let fake = Rc::new(FakeSource::new(vec![
+        Ok(page(&["a"], true)),
+        Ok(page(&["b"], false)),
+    ]));
+    let mut runtime = runtime_with(fake.clone(), "cats");
+    press_enter(&mut runtime);
+
+    let mut seen = false;
+    for _ in 0..10 {
+        frame(&mut runtime);
+        if runtime.state.request.as_ref().is_some_and(|r| r.page == 2) {
+            assert_eq!(fake.calls().len(), 1, "page 2 is queued, not run");
+            assert_eq!(footer_text(&runtime), "Loading more gifs…");
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "page 2 was requested");
+
+    for _ in 0..3 {
+        frame(&mut runtime);
+    }
+    assert_eq!(fake.calls().len(), 2);
+    assert!(!footer_text(&runtime).contains("Loading more gifs…"));
+}
+
+#[test]
+fn typing_in_the_search_box_on_results_waits_for_enter() {
+    let fake = Rc::new(FakeSource::new(vec![
+        Ok(page(&["a", "b"], false)),
+        Ok(page(&["c"], false)),
+    ]));
+    let mut runtime = runtime_with(fake.clone(), "cat");
+    press_enter(&mut runtime);
+    frame(&mut runtime);
+    let results = runtime.state.items.clone();
+    let (x, y) = runtime.find("search").unwrap();
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    frame(&mut runtime);
+    runtime.update(|state, _| {
+        let end = state.query.text.len();
+        state.query.set_selection(end, end);
+    });
+    frame(&mut runtime);
+
+    runtime.key(KeyEvent {
+        key: Key::Text("s".into()),
+        mods: Mods::default(),
+    });
+    for _ in 0..5 {
+        frame(&mut runtime);
+    }
+
+    assert_eq!(runtime.state.query.text, "cats");
+    assert_eq!(runtime.state.mode, Mode::Search);
+    let ids = |items: &[GifResult]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&runtime.state.items), ids(&results));
+    assert_eq!(fake.calls().len(), 1, "no request while typing");
+
+    press_enter(&mut runtime);
+    frame(&mut runtime);
+    assert_eq!(
+        fake.calls().last(),
+        Some(&("cats".to_string(), 1, DEFAULT_PER_PAGE))
+    );
+}
+
+#[test]
+fn repeated_bottom_row_visibility_while_page_two_is_pending_requests_it_once() {
+    let fake = Rc::new(FakeSource::new(vec![
+        Ok(page(&["a"], true)),
+        Ok(page(&["b"], false)),
+    ]));
+    let mut runtime = runtime_with(fake.clone(), "cats");
+    press_enter(&mut runtime);
+    frame(&mut runtime);
+    assert_eq!(fake.calls().len(), 1);
+
+    // The bottom row's `on_visible` handler, fired again while page 2 waits. `request` is one
+    // slot, so this guards against a queue of requests rather than today's code.
+    for _ in 0..3 {
+        runtime.update(|state, _| state.request_next_page());
+    }
+    for _ in 0..10 {
+        frame(&mut runtime);
+    }
+
+    assert_eq!(
+        fake.calls(),
+        [
+            ("cats".to_string(), 1, DEFAULT_PER_PAGE),
+            ("cats".to_string(), 2, DEFAULT_PER_PAGE)
+        ]
+    );
 }
