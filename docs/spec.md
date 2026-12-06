@@ -65,6 +65,7 @@ macOS.
 - [x] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
 - [x] The file is read once at startup; edits require a restart.
+- [x] Ctrl+. opens Settings over the active grid or search field. Edit the thumbnail size and library folder there, browse for a folder, or clear the folder field to use the default. Save writes both values to the config. Thumbnail size applies immediately, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
 - [x] A missing file is created with every default section filled in.
 - [x] When the file exists, missing keys are filled with their defaults and written back; existing values, unknown top-level keys, and comments are preserved (use `toml_edit`). An unknown action name in `[keybinds]` is an invalid binding.
 - [x] Malformed TOML, unreadable files, invalid hex colours, invalid keybindings, duplicate bindings, and an invalid `library_path` produce a blocking error modal naming the file and the problem; the app does not silently fall back.

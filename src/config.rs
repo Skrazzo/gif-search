@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
@@ -151,12 +151,39 @@ pub fn default_path() -> PathBuf {
 
 /// Writes `api_key` into an existing config file, preserving everything else.
 pub fn set_api_key(path: &Path, api_key: &str) -> Result<(), ConfigError> {
+    update_existing(path, |document| set_value(document, "api_key", api_key))
+}
+
+pub(crate) fn set_preferences(
+    path: &Path,
+    grid_min_side: u32,
+    library_path: Option<&str>,
+) -> Result<(), ConfigError> {
+    update_existing(path, |document| {
+        set_value(document, "grid_min_side", i64::from(grid_min_side));
+        if let Some(folder) = library_path {
+            set_value(document, "library_path", folder);
+        } else {
+            document.remove("library_path");
+        }
+    })
+}
+
+fn set_value(document: &mut DocumentMut, key: &str, new_value: impl Into<Value>) {
+    let mut new_value = new_value.into();
+    if let Some(previous) = document.get(key).and_then(Item::as_value) {
+        *new_value.decor_mut() = previous.decor().clone();
+    }
+    document[key] = Item::Value(new_value);
+}
+
+fn update_existing(path: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), ConfigError> {
     let text = fs::read_to_string(path).map_err(|source| ConfigError::Unreadable {
         path: path.to_path_buf(),
         source,
     })?;
     let mut document = parse(&text, path)?;
-    document["api_key"] = value(api_key);
+    edit(&mut document);
     write(path, &document)
 }
 
@@ -200,15 +227,23 @@ fn parse(text: &str, path: &Path) -> Result<DocumentMut, ConfigError> {
 }
 
 fn write(path: &Path, document: &DocumentMut) -> Result<(), ConfigError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|source| ConfigError::Unreadable {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    }
-    fs::write(path, document.to_string()).map_err(|source| ConfigError::Unreadable {
+    let write = || {
+        let destination = match path.canonicalize() {
+            Ok(destination) => destination,
+            Err(error) if error.kind() == ErrorKind::NotFound => path.to_path_buf(),
+            Err(error) => return Err(error),
+        };
+        let parent = destination
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(document.to_string().as_bytes())?;
+        file.persist(destination).map_err(|error| error.error)?;
+        Ok(())
+    };
+    write().map_err(|source| ConfigError::Unreadable {
         path: path.to_path_buf(),
         source,
     })

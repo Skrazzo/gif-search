@@ -13,13 +13,13 @@ use crate::cli::{self, Command};
 use crate::clipboard::{Clipboard, EmptyClipboard, SystemClipboard};
 use crate::command::{CommandRunner, SystemRunner};
 use crate::config::{self, Config};
-use crate::keybinds::Action;
+use crate::keybinds::{Action, Combo, ComboKey};
 use crate::klipy::{EmptySource, GifResult, GifSource, HttpSource, Media};
 use crate::library::{self, Entry, Kind, Library, paths};
 use crate::requirements;
 use crate::ui::media::Media as MediaPath;
 use crate::ui::modal::{self, Modal, ModalAction};
-use crate::ui::{footer, grid, import};
+use crate::ui::{footer, grid, import, settings};
 
 const API_KEY_URL: &str = "https://partner.klipy.com/api-keys";
 
@@ -108,6 +108,7 @@ pub struct AppState {
     /// Whether `source` can perform searches (an injected source or a configured HTTP source).
     pub source_ready: bool,
     pub modal: Option<Modal>,
+    pub settings: Option<settings::Draft>,
     /// The command to run once a blocking modal is resolved.
     pub pending: Option<Command>,
     /// The query whose results are currently shown (pagination uses it).
@@ -186,6 +187,7 @@ impl Default for AppState {
             source_injected: false,
             source_ready: false,
             modal: None,
+            settings: None,
             pending: None,
             search_query: String::new(),
             page: 0,
@@ -1051,6 +1053,32 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         return false;
     }
 
+    let settings = Combo {
+        ctrl: true,
+        cmd: false,
+        shift: false,
+        alt: false,
+        key: ComboKey::Text('.'),
+    };
+    if settings.matches(event) && state.settings.is_none() {
+        let mut size = TextEdit::new(state.config.grid_min_side.to_string());
+        size.set_selection(0, size.text.len());
+        state.settings = Some(settings::Draft {
+            grid_min_side: size,
+            library_path: TextEdit::new(state.config.library_path.as_deref().unwrap_or_default()),
+            return_to_search: state.query.focused,
+            error: None,
+        });
+        if state.delete_armed.take().is_some() {
+            state.status = None;
+            state.status_until = 0.0;
+        }
+        return true;
+    }
+    if state.settings.is_some() {
+        return false;
+    }
+
     // The import screen's grid holds the queue: `quit` cancels and returns to the previous
     // view, `delete` drops the selected file from the queue in one press (nothing on disk is
     // touched; `poll` clamps the selection), and movement moves the selection. Mid-batch,
@@ -1352,10 +1380,52 @@ fn modal_handlers() -> modal::Handlers<AppState> {
     }
 }
 
+pub(crate) fn close_settings(state: &mut AppState, tx: &mut Tx) {
+    if let Some(draft) = state.settings.take() {
+        if draft.return_to_search {
+            tx.focus("search", false);
+        } else {
+            focus_grid(state, tx);
+        }
+    }
+}
+
+pub(crate) fn save_settings(state: &mut AppState, tx: &mut Tx) {
+    let Some(draft) = state.settings.as_mut() else {
+        return;
+    };
+    let Ok(size @ 1..) = draft.grid_min_side.text.trim().parse::<u32>() else {
+        draft.error = Some("Enter a positive whole number for thumbnail size.".to_owned());
+        return;
+    };
+    let input = draft.library_path.text.trim();
+    let folder = (!input.is_empty()).then_some(input);
+    let folder_changed = folder != state.config.library_path.as_deref();
+    if folder_changed
+        && let Some(path) = folder
+        && let Err(error) = paths::resolve(Some(path), &|name| std::env::var(name).ok())
+    {
+        draft.error = Some(error.to_string());
+        return;
+    }
+    if let Err(error) = config::set_preferences(&state.config_path, size, folder) {
+        draft.error = Some(error.to_string());
+        return;
+    }
+
+    state.config.grid_min_side = size;
+    state.config.library_path = folder.map(str::to_owned);
+    close_settings(state, tx);
+    if folder_changed {
+        state.status = Some("Settings saved. Restart to switch library folders.".to_owned());
+        state.status_until = tx.clock() + 5.0;
+    }
+}
+
 pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let colors = state.config.colors;
     let scale = cx.env().scale;
-    match state.mode {
+    let screen = match state.mode {
         Mode::Home | Mode::Search => home_shell(state, colors, scale),
         Mode::Import => import_shell(state, colors, scale),
         Mode::ApiKeyModal | Mode::ErrorModal => {
@@ -1370,6 +1440,10 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 .fill(colors.background)
                 .child(modal_layer)
         }
+    };
+    match &state.settings {
+        Some(draft) => screen.child(settings::view(draft, colors)),
+        None => screen,
     }
 }
 

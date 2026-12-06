@@ -621,6 +621,11 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Modals (verified)
 
+- Use the shared `ui::modal` card, layer, and buttons for multi-field forms. Keep each field's
+  `TextEdit` in the draft and bind it with `.on_edit`.
+- `Tx::open_folder` requires Rune's `native-file-dialog` feature. Read the folder from its
+  answer callback. The callback runs after the sheet returns, so check that the draft still exists.
+
 - Blocking + escape policy lives on the overlay root: `.modal_trap()` makes everything behind
   inert (pointer, hover, keyboard, a11y) and ignores Escape; `.modal(click_outside, dismiss)`
   does the same but Escape / outside click invoke `dismiss`. There is no need for a manual

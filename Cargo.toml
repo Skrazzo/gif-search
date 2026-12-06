@@ -6,16 +6,16 @@ edition = "2024"
 default-run = "gif-search"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2", features = ["native-file-dialog"] }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 toml_edit = "0.22"
 ureq = "2"
 
 [dev-dependencies]
 proptest = "1"
-tempfile = "3"
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }

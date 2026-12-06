@@ -24,6 +24,8 @@ and saves it to the config; setting `KLIPY_API_KEY` in the environment works too
 
 ## Configuration
 
+Press **Ctrl+.** in the app to open [Settings](docs/spec.md#configuration).
+
 The config lives at `~/.config/gif-search/config.toml` and is created with every default on
 first run. Edits apply on the next launch.
 

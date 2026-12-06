@@ -643,6 +643,9 @@ is how a manual pass is repeatable:
   `500 KiB` for compression; `pixel.png`/`pixel.jpg` for first-frame WebP). The test suite
   still never runs `magick`.
 
+Test the Settings folder picker with `Runtime::resolve_file_dialog` after pressing Browse.
+Advance a frame to deliver the answer before pressing Save. Use a temporary config and folder.
+
 ## Packaging checks
 
 - Verify install without touching the real home:
