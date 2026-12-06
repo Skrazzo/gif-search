@@ -646,6 +646,7 @@ is how a manual pass is repeatable:
   still never runs `magick`.
 
 Test the Settings folder picker with `Runtime::resolve_file_dialog` after pressing Browse.
+Assert the config-folder button's queued request with `Runtime::take_path_requests`.
 Advance a frame to deliver the answer before pressing Save. Use a temporary config and folder.
 
 ## Packaging checks

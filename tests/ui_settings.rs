@@ -75,6 +75,30 @@ fn save_applies_size_and_persists_the_folder_selected_in_the_picker() {
 }
 
 #[test]
+fn open_config_folder_opens_the_config_parent_and_keeps_settings_open() {
+    let (_dir, path) = common::config_file("# keep this comment\n");
+    let mut runtime = common::render(AppState {
+        config_path: path.clone(),
+        ..AppState::default()
+    });
+    open(&mut runtime);
+    common::click(&mut runtime, "settings-open-config");
+
+    assert_eq!(
+        runtime.take_path_requests(),
+        vec![rune::PathRequest {
+            path: path.parent().unwrap().to_path_buf(),
+            action: rune::PathAction::Open,
+        }]
+    );
+    assert!(runtime.find("settings-card").is_some());
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        "# keep this comment\n"
+    );
+}
+
+#[test]
 fn invalid_folder_keeps_the_draft_open_and_cancel_discards_it() {
     let (_dir, path) = common::config_file("library_path = \"/before\"\n");
     let mut runtime = common::render(AppState {

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use rune::tok::type_;
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, row, text};
 
@@ -91,17 +93,38 @@ pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
     card = card.child(
         row()
             .w_full()
-            .justify_end()
+            .justify_between()
+            .flex_wrap()
             .gap(8.0)
             .child(
-                modal::button("settings-cancel", "Cancel", colors, false)
+                modal::button("settings-open-config", "Open config folder", colors, false)
                     .press_on_return()
-                    .on_press_tx(crate::app::close_settings),
+                    .on_press_tx(|state: &mut AppState, tx| {
+                        let folder = state
+                            .config_path
+                            .parent()
+                            .filter(|path| !path.as_os_str().is_empty())
+                            .unwrap_or_else(|| Path::new("."));
+                        if let Err(error) = tx.open_path(folder)
+                            && let Some(draft) = state.settings.as_mut()
+                        {
+                            draft.error = Some(error.to_string());
+                        }
+                    }),
             )
             .child(
-                modal::button("settings-save", "Save", colors, true)
-                    .default_button()
-                    .on_press_tx(crate::app::save_settings),
+                row()
+                    .gap(8.0)
+                    .child(
+                        modal::button("settings-cancel", "Cancel", colors, false)
+                            .press_on_return()
+                            .on_press_tx(crate::app::close_settings),
+                    )
+                    .child(
+                        modal::button("settings-save", "Save", colors, true)
+                            .default_button()
+                            .on_press_tx(crate::app::save_settings),
+                    ),
             ),
     );
 
