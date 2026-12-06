@@ -1,10 +1,15 @@
 //! Footer: per-screen binding hints, or a transient status message.
 
 use rune::tok::type_;
-use rune::{Color, El, Span, col, el, text};
+use rune::{Align, Color, Cursor, El, ScrollSpec, Side, Span, col, el, row, text};
 
-use crate::keybinds::{Action, Keybinds};
-use crate::theme::Palette;
+use crate::app::{close_shortcuts, on_key, open_shortcuts};
+use crate::keybinds::{Action, Combo, Keybinds, SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT};
+use crate::theme::{Palette, RADIUS};
+use crate::ui::{grid, modal};
+
+const SHORTCUTS_HINT: &str = "footer-shortcuts";
+const SHORTCUTS_TITLE: &str = "Keyboard shortcuts";
 
 /// The screen whose bindings the footer lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,7 +19,7 @@ pub enum Screen {
     Import,
 }
 
-/// Hints built from the configured bindings for one screen, never hard-coded. Each key sits in
+/// Hints built from the bindings for one screen. Each key sits in
 /// square brackets so [`view`] can paint it in the accent colour over the muted description.
 pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
     let key = |action: Action| {
@@ -43,20 +48,11 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
         Screen::Import => &[(Action::Delete, "remove"), (Action::Quit, "back")],
         Screen::Search => &[
             (Action::Copy, "copy"),
-            (Action::CopyOnce, "copy once"),
-            (Action::CopyImage, "image"),
-            (Action::CopyImageOnce, "image once"),
             (Action::FocusSearch, "search"),
             (Action::Quit, "back"),
         ],
         Screen::Home => &[
             (Action::Copy, "copy"),
-            (Action::CopyOnce, "copy once"),
-            (Action::CopyImage, "image"),
-            (Action::CopyImageOnce, "image once"),
-            (Action::Delete, "delete"),
-            (Action::Rename, "rename"),
-            (Action::Import, "import"),
             (Action::FocusSearch, "search"),
             (Action::Quit, "quit"),
         ],
@@ -66,6 +62,7 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
             parts.push(format!("{key} {label}"));
         }
     }
+    parts.push(format!("[{}] settings", SETTINGS_SHORTCUT.render()));
     parts.join("  ·  ")
 }
 
@@ -96,6 +93,8 @@ pub fn view(colors: Palette, keybinds: &Keybinds, status: Option<&str>, screen: 
         }
     };
 
+    let shortcut_hint = format!("[{}] shortcuts", SHORTCUTS_SHORTCUT.render());
+    let shortcut_spans = bracket_spans(&shortcut_hint, colors.accent);
     col()
         .key("footer")
         .w_full()
@@ -106,14 +105,109 @@ pub fn view(colors: Palette, keybinds: &Keybinds, status: Option<&str>, screen: 
                 .fill(colors.border),
         )
         .child(
-            text(content)
-                .key("footer-hints")
-                .font(type_::LABEL)
-                .color(color)
-                .padding(8.0)
-                .wrap()
-                .spans(spans),
+            row()
+                .w_full()
+                .px(grid::INSET)
+                .center_y()
+                .child(
+                    text(content)
+                        .key("footer-hints")
+                        .font(type_::LABEL)
+                        .color(color)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .py(8.0)
+                        .wrap()
+                        .spans(spans),
+                )
+                .child(
+                    el().key(SHORTCUTS_HINT)
+                        .role("button")
+                        .label(&shortcut_hint)
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .press_on_return()
+                        .on_press(open_shortcuts)
+                        .child(
+                            text(shortcut_hint)
+                                .font(type_::LABEL)
+                                .color(colors.muted)
+                                .spans(shortcut_spans),
+                        ),
+                ),
         )
+}
+
+pub(crate) fn shortcuts(keybinds: &Keybinds, colors: Palette) -> El {
+    let shortcuts = Action::ALL.into_iter().map(|action| {
+        let label = match action {
+            Action::Quit => "quit / back".to_owned(),
+            Action::Delete => "delete / remove".to_owned(),
+            _ => action.name().replace('_', " "),
+        };
+        (label, keybinds.get(action))
+    });
+    let app_shortcuts = [
+        (
+            "settings".to_owned(),
+            std::slice::from_ref(&SETTINGS_SHORTCUT),
+        ),
+        (
+            "shortcuts".to_owned(),
+            std::slice::from_ref(&SHORTCUTS_SHORTCUT),
+        ),
+    ];
+    let mut list = col()
+        .w_full()
+        .gap(8.0)
+        .padding(10.0)
+        .radius(RADIUS)
+        .fill(colors.background)
+        .min_h(0.0)
+        .shrink()
+        .max_h(420.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (label, combos) in shortcuts.chain(app_shortcuts) {
+        let keys = if combos.is_empty() {
+            "Unbound".to_owned()
+        } else {
+            combos
+                .iter()
+                .map(Combo::render)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        list = list.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .justify_between()
+                .child(text(label).font(type_::BODY).color(colors.text))
+                .child(
+                    text(keys)
+                        .font(type_::BODY)
+                        .color(colors.accent)
+                        .shrink()
+                        .wrap(),
+                ),
+        );
+    }
+
+    modal::card("shortcuts-card", "shortcuts-title", SHORTCUTS_TITLE, colors)
+        .max_w(360.0)
+        .min_h(0.0)
+        .shrink()
+        .child(list)
+        .role("dialog")
+        .label(SHORTCUTS_TITLE)
+        .anchored_fit(SHORTCUTS_HINT, Side::Top, Align::End, 8.0)
+        .focusable(true)
+        .autofocus()
+        .no_focus_ring()
+        .on_key(on_key)
+        .modal_tx(true, close_shortcuts)
 }
 
 #[cfg(test)]

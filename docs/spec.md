@@ -60,10 +60,13 @@ macOS.
 - [x] Config file lives at `~/.config/gif-search/config.toml`.
 - [x] `api_key` setting; the `KLIPY_API_KEY` environment variable takes precedence and is never written back to the file.
 - [x] `per_page` setting, default 24, clamped to 8–50 (Klipy's API minimum and maximum).
+- [x] `grid_min_side` sets the minimum thumbnail cell side in logical pixels for all grids and accepts a positive integer. When absent, startup seeds 250 logical pixels at a primary display height of 1440 logical pixels, scaled proportionally and rounded to the nearest positive integer. Display height is physical height divided by display scale. If there is no primary designation, use the first display. If no usable display height is reported, seed 198. Saved values are preserved across display changes. An older `grid_columns` setting migrates to the matching thumbnail size at the default window width.
 - [x] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected.
 - [x] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
-- [x] The file is read once at startup; edits require a restart.
+- [x] Manual config edits take effect on the next launch.
+- [x] Ctrl+, opens Settings over the active grid or search field, and the footer lists the shortcut. Edit the minimum thumbnail size and library folder there, browse for a folder, or clear the folder field to use the default. Save writes both values to the config. Thumbnail size applies immediately, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
+- [x] The Settings button `Open config folder` opens the directory containing `config.toml` in the system file manager and leaves the draft open.
 - [x] A missing file is created with every default section filled in.
 - [x] When the file exists, missing keys are filled with their defaults and written back; existing values, unknown top-level keys, and comments are preserved (use `toml_edit`). An unknown action name in `[keybinds]` is an invalid binding.
 - [x] Malformed TOML, unreadable files, invalid hex colours, invalid keybindings, duplicate bindings, and an invalid `library_path` produce a blocking error modal naming the file and the problem; the app does not silently fall back.
@@ -120,6 +123,7 @@ Example file:
 ```toml
 api_key = "your-key"   # optional; KLIPY_API_KEY wins
 per_page = 24
+# grid_min_side = 220    # optional override, see display-based default above
 # library_path = "~/Seafile/Pictures/gifs"   # optional; defaults to ~/.local/state/gif-search
 
 [colors]
@@ -174,18 +178,17 @@ quit = "esc"
 - [x] The back arrow sits on the same text line as the search text or title beside it (shared baseline).
 - [x] The back button does what the `quit` binding does on that screen's grid: it returns to the home screen. It is not shown on the home screen.
 - [x] The grid starts 8 px below the divider, and its left and right edges line up with the search box text inset (16 px from the window edge).
-- [x] The grid is responsive: cells are square, 8 px gutters between columns and between rows, 250 px minimum side. The column count is the most complete columns that fit at the minimum, and the cells then stretch equally to fill the row, so widening the window grows every cell until one more column fits. At the default 1056 px width that is 4 columns (2 × 16 + 4 × 250 + 3 × 8).
+- [x] The grid uses square cells with 8 px gutters. It fits as many columns as the minimum thumbnail size allows and stretches the cells equally to fill the row. The grid keeps at least one column.
 - [x] A cell is a `surface` box with 4 px inner padding holding the media (4 px clear on every side, including when selected: the selection ring is drawn just outside the box), and a caption line under the box, outside it: the name on the left, truncated, and the file size on the right in `muted`, or in `accent` for a library entry with `compression_failed` (see Library and compression), as a sign the GIF could not be compressed.
 - [x] File size reads `412 KB` below 1 MB and `1.2 MB` from there up (1024-based). Library and import cells read it from the file; a search result shows the size Klipy reported and no size when it reported none.
 - [x] A visible cell whose media is still on its way shows the text `Loading...` in `muted` in place of the media.
 - [x] Every corner radius is 8 px: grid cells, buttons, inputs, the modal and the drop zone. The checkbox (3 px on a small box) and the progress bar (a pill) keep their own.
 - [x] Every grid in the app (home, search, import) uses this same cell and the same movement bindings.
-- [x] Selecting a cell never changes its size or moves its neighbours; only resizing the window reflows the grid.
-- [x] The footer has a 1 px top border using the `border` colour and lists the configured
-  keybindings for the current screen (the first combo of each action), each key in brackets in the `accent` colour followed by its
-  description in `muted`, wrapping as needed.
+- [x] Selecting a cell never changes its size or moves its neighbours; resizing the window or changing the minimum thumbnail size reflows the grid.
+- [x] The footer has a full-width 1 px top border using the `border` colour. Its contents use the same horizontal inset as the search box and grid. It shows the first binding for movement, copy, search and quit or back where they apply, plus remove on the import screen and Settings. Keys appear in brackets in the `accent` colour, with descriptions in `muted`. The hints wrap as needed.
 - [x] The footer doubles as the status line: transient messages replace its content temporarily, then the hints return.
 - [x] All colours come from the config (see Configuration).
+- [x] The divider under a dialog title uses the configured `border` colour.
 
 ## Home screen (library)
 
@@ -316,8 +319,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
   focused returns from Klipy results to the home library with the full list (query cleared), and
   on the home grid quits the app.
 - [x] After deleting, the home screen stays up rather than returning to the last search.
-- [x] All user-visible key hints come from the configured bindings. The footer shows the
-  bindings for the current screen, each key bracketed in the accent colour.
+- [x] Ctrl+? or the Shortcuts footer hint opens a panel directly above the hint, leaving the footer undimmed. It lists every configured binding, including alternate keys, and the fixed Settings and Shortcuts shortcuts. Escape, Ctrl+?, or clicking outside dismisses it.
 
 ## Packaging and dev tooling
 

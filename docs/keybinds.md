@@ -36,9 +36,7 @@ text field keeps printable keys for typing, so it cannot hand them to an action.
 
 Defaults stay `ctrl`-based on every platform. Footer hints are rendered from whatever is
 configured here, translated to the platform's symbols (`⌃⇧↵` on macOS,
-`Ctrl+Shift+Enter` on Linux). The footer shows only the bindings that apply on the current
-screen, each key in brackets: home lists delete, rename and import, Klipy results hide them and show
-`quit` as "back", and the import screen shows move, `delete` as "remove" and `quit` as "back".
+`Ctrl+Shift+Enter` on Linux). See the [footer and shortcut panel behaviour](spec.md#other-interaction).
 
 ## Example
 

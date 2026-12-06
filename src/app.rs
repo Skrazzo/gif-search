@@ -13,13 +13,13 @@ use crate::cli::{self, Command};
 use crate::clipboard::{Clipboard, EmptyClipboard, SystemClipboard};
 use crate::command::{CommandRunner, SystemRunner};
 use crate::config::{self, Config};
-use crate::keybinds::Action;
+use crate::keybinds::{Action, Combo, ComboKey, SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT};
 use crate::klipy::{EmptySource, GifResult, GifSource, HttpSource, Media};
 use crate::library::{self, Entry, Kind, Library, paths};
 use crate::requirements;
 use crate::ui::media::Media as MediaPath;
 use crate::ui::modal::{self, Modal, ModalAction};
-use crate::ui::{footer, grid, import};
+use crate::ui::{footer, grid, import, settings};
 
 const API_KEY_URL: &str = "https://partner.klipy.com/api-keys";
 
@@ -108,6 +108,8 @@ pub struct AppState {
     /// Whether `source` can perform searches (an injected source or a configured HTTP source).
     pub source_ready: bool,
     pub modal: Option<Modal>,
+    pub settings: Option<settings::Draft>,
+    pub shortcuts_return_to_search: Option<bool>,
     /// The command to run once a blocking modal is resolved.
     pub pending: Option<Command>,
     /// The query whose results are currently shown (pagination uses it).
@@ -186,6 +188,8 @@ impl Default for AppState {
             source_injected: false,
             source_ready: false,
             modal: None,
+            settings: None,
+            shortcuts_return_to_search: None,
             pending: None,
             search_query: String::new(),
             page: 0,
@@ -238,6 +242,7 @@ pub fn setup(state: &mut AppState, waker: rune::Waker) {
 /// Everything startup needs, injected so tests never touch the real system.
 pub struct StartOptions<'a> {
     pub config_path: &'a Path,
+    pub display_height: Option<f64>,
     pub env: &'a dyn Fn(&str) -> Option<String>,
     pub requirements: &'a requirements::Env,
     pub command: Command,
@@ -281,7 +286,7 @@ pub fn start(options: StartOptions<'_>) -> AppState {
         ..AppState::default()
     };
 
-    match Config::load_with_env(options.config_path, options.env) {
+    match Config::load_for_display(options.config_path, options.env, options.display_height) {
         Ok(config) => state.config = config,
         Err(error) => {
             state.mode = Mode::ErrorModal;
@@ -413,9 +418,16 @@ pub fn boot(command: Command) -> AppState {
     let config_path = config::default_path();
     let env = |name: &str| std::env::var(name).ok();
     let requirements = requirements::Env::detect();
+    let displays = rune::displays();
+    let display_height = displays
+        .iter()
+        .find(|display| display.primary)
+        .or_else(|| displays.first())
+        .map(|display| f64::from(display.size.1) / display.scale);
 
     start(StartOptions {
         config_path: &config_path,
+        display_height,
         env: &env,
         requirements: &requirements,
         command,
@@ -1051,6 +1063,49 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         return false;
     }
 
+    if state.settings.is_some() {
+        return false;
+    }
+
+    // Native key events can report the shifted character or its base slash.
+    let shifted_question = Combo {
+        shift: true,
+        ..SHORTCUTS_SHORTCUT
+    };
+    let shifted_slash = Combo {
+        key: ComboKey::Text('/'),
+        ..shifted_question
+    };
+    if SHORTCUTS_SHORTCUT.matches(event)
+        || shifted_question.matches(event)
+        || shifted_slash.matches(event)
+    {
+        if state.shortcuts_return_to_search.is_some() {
+            close_shortcuts(state, tx);
+        } else {
+            open_shortcuts(state);
+        }
+        return true;
+    }
+    if state.shortcuts_return_to_search.is_some() {
+        return false;
+    }
+
+    if SETTINGS_SHORTCUT.matches(event) {
+        let mut size = TextEdit::new(state.config.grid_min_side.to_string());
+        size.set_selection(0, size.text.len());
+        state.settings = Some(settings::Draft {
+            grid_min_side: size,
+            library_path: TextEdit::new(state.config.library_path.as_deref().unwrap_or_default()),
+            return_to_search: state.query.focused,
+            error: None,
+        });
+        if state.delete_armed.take().is_some() {
+            state.status = None;
+            state.status_until = 0.0;
+        }
+        return true;
+    }
     // The import screen's grid holds the queue: `quit` cancels and returns to the previous
     // view, `delete` drops the selected file from the queue in one press (nothing on disk is
     // touched; `poll` clamps the selection), and movement moves the selection. Mid-batch,
@@ -1168,7 +1223,7 @@ fn bound(state: &AppState, event: &rune::KeyEvent, action: Action) -> bool {
 fn move_selection(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let bound = |action: Action| bound(state, event, action);
     let count = state.visible_items().len();
-    let columns = grid::columns(state.grid_width);
+    let columns = grid::columns(state.grid_width, state.config.grid_min_side);
 
     let next = if bound(Action::MoveLeft) {
         Some(state.selected.saturating_sub(1))
@@ -1352,10 +1407,70 @@ fn modal_handlers() -> modal::Handlers<AppState> {
     }
 }
 
+pub(crate) fn close_settings(state: &mut AppState, tx: &mut Tx) {
+    if let Some(draft) = state.settings.take() {
+        restore_overlay_focus(state, draft.return_to_search, tx);
+    }
+}
+
+pub(crate) fn open_shortcuts(state: &mut AppState) {
+    state.shortcuts_return_to_search = Some(state.query.focused);
+    if state.delete_armed.take().is_some() {
+        state.status = None;
+        state.status_until = 0.0;
+    }
+}
+
+pub(crate) fn close_shortcuts(state: &mut AppState, tx: &mut Tx) {
+    if let Some(return_to_search) = state.shortcuts_return_to_search.take() {
+        restore_overlay_focus(state, return_to_search, tx);
+    }
+}
+
+fn restore_overlay_focus(state: &AppState, return_to_search: bool, tx: &mut Tx) {
+    if return_to_search {
+        tx.focus("search", false);
+    } else {
+        focus_grid(state, tx);
+    }
+}
+
+pub(crate) fn save_settings(state: &mut AppState, tx: &mut Tx) {
+    let Some(draft) = state.settings.as_mut() else {
+        return;
+    };
+    let Ok(size @ 1..) = draft.grid_min_side.text.trim().parse::<u32>() else {
+        draft.error = Some("Enter a positive whole number for thumbnail size.".to_owned());
+        return;
+    };
+    let input = draft.library_path.text.trim();
+    let folder = (!input.is_empty()).then_some(input);
+    let folder_changed = folder != state.config.library_path.as_deref();
+    if folder_changed
+        && let Some(path) = folder
+        && let Err(error) = paths::resolve(Some(path), &|name| std::env::var(name).ok())
+    {
+        draft.error = Some(error.to_string());
+        return;
+    }
+    if let Err(error) = config::set_preferences(&state.config_path, size, folder) {
+        draft.error = Some(error.to_string());
+        return;
+    }
+
+    state.config.grid_min_side = size;
+    state.config.library_path = folder.map(str::to_owned);
+    close_settings(state, tx);
+    if folder_changed {
+        state.status = Some("Settings saved. Restart to switch library folders.".to_owned());
+        state.status_until = tx.clock() + 5.0;
+    }
+}
+
 pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let colors = state.config.colors;
     let scale = cx.env().scale;
-    match state.mode {
+    let screen = match state.mode {
         Mode::Home | Mode::Search => home_shell(state, colors, scale),
         Mode::Import => import_shell(state, colors, scale),
         Mode::ApiKeyModal | Mode::ErrorModal => {
@@ -1370,6 +1485,13 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 .fill(colors.background)
                 .child(modal_layer)
         }
+    };
+    if let Some(draft) = &state.settings {
+        screen.child(settings::view(draft, colors))
+    } else if state.shortcuts_return_to_search.is_some() {
+        screen.child(footer::shortcuts(&state.config.keybinds, colors))
+    } else {
+        screen
     }
 }
 

@@ -92,42 +92,100 @@ pub struct Handlers<S: 'static> {
     pub action: ActionHandler<S>,
 }
 
-/// Renders a blocking modal over its host. The layer behind receives no pointer or key events;
-/// Escape is ignored unless the modal is dismissable.
-pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -> El {
-    let mut card = col()
-        .key("modal-card")
-        .w(560.0)
+pub(super) fn card(key: &'static str, title_key: &'static str, title: &str, colors: Palette) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .max_w(560.0)
         .max_h(680.0)
         .gap(16.0)
-        .padding(24.0)
+        .padding(16.0)
         .radius(RADIUS)
         .fill(colors.surface)
         .border(1.0, colors.border)
         .child(
-            text(modal.title.clone())
-                .key("modal-title")
-                .font(type_::TITLE)
-                .color(colors.text),
-        )
-        .child(
             col()
-                .key("modal-message-box")
                 .w_full()
-                .min_h(0.0)
-                .max_h(360.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
+                .gap(8.0)
                 .child(
-                    text(modal.message.clone())
-                        .key("modal-message")
-                        .font(type_::BODY)
-                        .color(colors.text)
-                        .w_full()
-                        .wrap(),
-                ),
-        );
+                    text(title)
+                        .key(title_key)
+                        .font(type_::TITLE)
+                        .color(colors.text),
+                )
+                .child(el().w_full().h(1.0).fill(colors.border)),
+        )
+}
+
+pub(super) fn field(edit: &TextEdit, key: &'static str, label: &str, colors: Palette) -> El {
+    text_input(edit, type_::BODY)
+        .key(key)
+        .label(label)
+        .single_line()
+        .color(colors.text)
+        .w_full()
+        .h(40.0)
+        .padding(10.0)
+        .radius(RADIUS)
+        .fill(colors.background)
+}
+
+pub(super) fn layer(key: &'static str, card: El, colors: Palette) -> El {
+    col()
+        .key(key)
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .center()
+        .child(
+            el().key("modal-backdrop")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .fill(colors.background)
+                .opacity(0.85),
+        )
+        .child(card)
+}
+
+pub(super) fn button(key: &'static str, label: &str, colors: Palette, primary: bool) -> El {
+    let (background, foreground) = if primary {
+        (colors.accent, colors.background)
+    } else {
+        (colors.background, colors.text)
+    };
+    el().key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .padding(10.0)
+        .radius(RADIUS)
+        .fill(background)
+        .child(text(label.to_owned()).font(type_::BODY).color(foreground))
+}
+
+/// Renders a blocking modal over its host. The layer behind receives no pointer or key events;
+/// Escape is ignored unless the modal is dismissable.
+pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -> El {
+    let mut card = card("modal-card", "modal-title", &modal.title, colors).child(
+        col()
+            .key("modal-message-box")
+            .w_full()
+            .min_h(0.0)
+            .max_h(360.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                text(modal.message.clone())
+                    .key("modal-message")
+                    .font(type_::BODY)
+                    .color(colors.text)
+                    .w_full()
+                    .wrap(),
+            ),
+    );
 
     if let Some(link) = &modal.link {
         let action = handlers.action.clone();
@@ -154,18 +212,9 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
     if let Some(input) = &modal.input {
         let edit = handlers.edit.expect("an input modal needs Handlers::edit");
         let on_enter = handlers.action.clone();
-        let field = text_input(&input.edit, type_::BODY)
-            .key("modal-input")
-            .label(&modal.title)
-            .single_line()
+        let field = field(&input.edit, "modal-input", &modal.title, colors)
             .autofocus()
             .placeholder("Paste here", colors.muted)
-            .color(colors.text)
-            .w_full()
-            .h(40.0)
-            .padding(10.0)
-            .radius(RADIUS)
-            .fill(colors.background)
             .on_edit(edit)
             .on_submit(move |state: &mut S, _tx| {
                 let value = edit(state).text.clone();
@@ -177,21 +226,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
     let buttons = row().key("modal-buttons").w_full().justify_end().gap(8.0);
 
     let action = handlers.action.clone();
-    let primary = el()
-        .key("modal-primary")
-        .role("button")
-        .label(modal.primary.clone())
-        .focusable(true)
-        .default_button()
-        .cursor(Cursor::Pointer)
-        .padding(10.0)
-        .radius(RADIUS)
-        .fill(colors.accent)
-        .child(
-            text(modal.primary.clone())
-                .font(type_::BODY)
-                .color(colors.background),
-        );
+    let primary = button("modal-primary", &modal.primary, colors, true).default_button();
 
     let primary = if modal.input.is_some() {
         let edit = handlers.edit.expect("an input modal needs Handlers::edit");
@@ -208,21 +243,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
     };
     card = card.child(buttons.child(primary));
 
-    let layer = col()
-        .key("modal-layer")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .center()
-        .child(
-            el().key("modal-backdrop")
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .fill(colors.background)
-                .opacity(0.85),
-        )
-        .child(card);
+    let layer = layer("modal-layer", card, colors);
 
     if modal.dismissable {
         let dismiss = handlers.action.clone();

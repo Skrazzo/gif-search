@@ -28,6 +28,10 @@ fn missing_file_is_created_with_every_default() {
     );
 
     let text = read(&path);
+    assert!(text.contains(&format!(
+        "grid_min_side = {}",
+        config::DEFAULT_GRID_MIN_SIDE
+    )));
     assert!(
         text.contains(&format!("per_page = {DEFAULT_PER_PAGE}")),
         "created config lacks the default page size:\n{text}"
@@ -54,6 +58,35 @@ fn missing_file_is_created_with_every_default() {
     // Reloading from disk proves every seeded value parses back to the single default source.
     let reloaded = Config::load_with_env(&path, &no_env).unwrap();
     assert_eq!(reloaded, Config::default());
+}
+
+#[test]
+fn thumbnail_minimum_is_seeded_and_invalid_values_are_rejected() {
+    let (_dir, path) = config_file("# keep this comment\n");
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(config.grid_min_side, config::DEFAULT_GRID_MIN_SIDE);
+    let text = read(&path);
+    assert!(text.contains("# keep this comment"));
+    assert!(text.contains(&format!("grid_min_side = {}", config.grid_min_side)));
+
+    for invalid in ["0", "-1", "200.5", "4294967296"] {
+        fs::write(&path, format!("grid_min_side = {invalid}\n")).unwrap();
+        assert!(matches!(
+            Config::load_with_env(&path, &no_env),
+            Err(ConfigError::InvalidValue { key, .. }) if key == "grid_min_side"
+        ));
+    }
+}
+
+#[test]
+fn legacy_column_count_migrates_to_the_matching_default_window_thumbnail_minimum() {
+    let (_dir, path) = config_file("# keep this\ngrid_columns = 6 # layout\n");
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(config.grid_min_side, 164);
+    let text = read(&path);
+    assert!(!text.contains("grid_columns"));
+    assert!(text.contains("# keep this\ngrid_min_side = 164 # layout"));
+    assert_eq!(Config::load_with_env(&path, &no_env).unwrap(), config);
 }
 
 #[test]

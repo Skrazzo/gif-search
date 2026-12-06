@@ -187,10 +187,10 @@ One integration test file per area, named after the area (`tests/config.rs`,
   by its bracketed rendered form `format!("[{}]", combo.render())`; that is unique per action
   because duplicate bindings are a config error. On a rebound key, assert the new bracket is
   present and the default one is absent.
-- Per-screen footer (T6): home lists move/copy/copy once/image/image once/delete/rename/import/
-  search/quit; Klipy results hide delete, rename and import and label quit "back"; import lists move, delete ("remove") and quit
-  ("back"): assert exactly six `[` in the text and each rebound combo present. The base `footer-hints` colour stays muted; bracket accent spans are not in
-  `ElementInfo`, so check them in a snapshot.
+- Check the footer for frequent actions. In the Shortcuts panel, compare the label and rendered
+  bindings as siblings in each row, including the fixed shortcuts. To test a short viewport,
+  assert the last row starts clipped and scroll it into view. The base `footer-hints` colour stays
+  muted, and a snapshot shows the accent spans.
 
 ## Library path tests (`tests/library_paths.rs`)
 
@@ -245,7 +245,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   expected paths — the manifest orders a freshly copied library by mtime, so filename order is
   not the grid order.
 - Scroll deterministically with `rt.update(|_, tx| tx.scroll_to_instant("grid", 0.0,
-  media::row_height(state.grid_width)))`, then a few frames; assert `state.scroll_y` moved, the first row's
+  media::row_height(state.grid_width, min_side)))`, then a few frames; assert `state.scroll_y` moved, the first row's
   `-image` element is gone and the next row's is present.
 - Decode mode is observable: `Media::animated_paths()` and `still_paths()` list the mode last
   requested for each library path. They are recorded during `view`, before any read lands, so
@@ -271,7 +271,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   (`a_screen_needing_more_than_the_decode_budget_settles`): give `FakeSource` a `thumbnail` that
   returns `solid_bmp(url, 4096)`, a few-kilobyte RLE8 BMP that decodes to 64 MiB. Thumbnails
   decode at cell size, so run that runtime (and its `media.image` calls) at scale
-  `4096.0 / grid::image_side(width)` or the BMP shrinks to the cell. The colour comes from the URL
+  `4096.0 / grid::image_side(width, min_side)` or the BMP shrinks to the cell. The colour comes from the URL
   because Rune shares identical bytes as one decode. Two results exceed the budget; assert
   `decodes()` stays flat across further frames.
 - Animation memory (`a_large_animation_animates_at_cell_size_without_holding_every_frame`):
@@ -318,11 +318,11 @@ One integration test file per area, named after the area (`tests/config.rs`,
   guard (a portal can bypass the filter).
 - The dropped files are the shared grid (`import-grid`), so decode counts follow the media-window
   tests: for 200 files assert `requested` grew by exactly the files in
-  `media::window(grid_viewport_h, scroll_y, rows, media::row_height(grid_width))` rows (rows =
+  `media::window(grid_viewport_h, scroll_y, rows, media::row_height(grid_width, min_side))` rows (rows =
   `files.div_ceil(grid::columns(..))`), and that only the selected file is in `animated_paths()`.
   Find cells through `grid::cell_key(&state.import_items[n])`; the id is the full path, so two
   `cat.gif` from different folders get two cells.
-- Import grid images wait like home ones: `media.local_image(path, grid::image_side(width),
+- Import grid images wait like home ones: `media.local_image(path, grid::image_side(width, min_side),
   scale).wait()`, keep the handle alive across `rt.update(|_, tx| tx.instant()); rt.frame(..)`.
 - Movement and `delete` on the import grid go through the configured bindings (`press`); assert
   `state.selected`, the queue's paths, and that the removed file still exists on disk. `poll`
@@ -339,8 +339,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   dragged file and confirm it still exists afterwards.
 - Frame bound test: compare `presented("import-grid")` bottom with `presented("footer")` top;
   the grid viewport uses `.grow(1.0).min_h(0.0)` so the grid (not the page) scrolls. Advance
-  ~60 frames first: `presented` samples the spring from the home layout, and the home footer
-  wraps to two lines at the default width, so an unsettled grid reads past the footer.
+  ~60 frames first so `presented` samples the settled import layout.
 
 ## Rename tests (`tests/ui_rename.rs`, library cases in `tests/manifest.rs`)
 
@@ -459,15 +458,16 @@ One integration test file per area, named after the area (`tests/config.rs`,
 
 - Fixtures are tiny real GIF/WebP files under `tests/fixtures/`; never generate them in a test
   and never call `magick`.
-- Decode through `state.media.local_image(path, grid::image_side(width), scale)` so the test shares the view's
+- Decode through `state.media.local_image(path, grid::image_side(width, min_side), scale)` so the test shares the view's
   content-keyed decode, keep the handles alive across `rt.update(|_, tx| tx.instant());
   rt.frame(..)`, then drop them. Dropping before the commit frees the decode and the view shows
   the fallback. `tx.instant()` matters: `presented()` otherwise returns an in-between spring
   rect after the pending placeholder changes size.
-- The decode size follows the window: the view passes `grid::image_side(state.grid_width)`, so a
+- The decode size follows the window: the view passes `grid::image_side(state.grid_width, state.config.grid_min_side)`, so a
   test's handle shares the view's decode only at the same width (the default `grid_width` equals
   `app::WINDOW_SIZE.0`; the shared `image_side()` is that size). Prove a view
   decode with `Media::decodes()` staying flat across the test's own request.
+- For square grid geometry, use `common::assert_square_size` to allow for Rune’s subpixel rounding.
 - Assert the painted `presented("cell-…-image")` rect against `grid::image_side(..)`: the cell always
   paints the full box with `SurfaceFit::Fit`, before and after decode, so a pending image and the
   decoded one occupy the same rect. The source aspect ratio is preserved by the framework inside
@@ -560,6 +560,9 @@ One integration test file per area, named after the area (`tests/config.rs`,
 
 ## Startup tests (`tests/startup.rs`)
 
+- Inject logical display height through `StartOptions::display_height`; use `None` to exercise the
+  fallback without reading the host display.
+
 - `app::start(StartOptions { config_path, env, requirements, command, source })` is pure and
   fully injected: a temp config path, an env closure, a fake `requirements::Env`, and an
   `Rc<FakeSource>` whose `RefCell<Vec<…>>` records every call.
@@ -590,7 +593,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
 - Focus for key tests: click the element (`rt.pointer_down/up` at `rt.find(key)`) then
   advance frames; `rt.presented_focus_key()` confirms. Seed `rt.on_key`/`rt.poll` before
   the first frame when testing app-level keys and upkeep.
-- The footer is a single `footer-hints` text element; status tests read it before and after
+- The footer status text lives in `footer-hints`. Read it before and after
   advancing enough frames to pass `status_until`.
 
 ## Search UI tests (`tests/ui_search.rs`)
@@ -642,6 +645,10 @@ is how a manual pass is repeatable:
   `500 KiB` for compression; `pixel.png`/`pixel.jpg` for first-frame WebP). The test suite
   still never runs `magick`.
 
+Test the Settings folder picker with `Runtime::resolve_file_dialog` after pressing Browse.
+Assert the config-folder button's queued request with `Runtime::take_path_requests`.
+Advance a frame to deliver the answer before pressing Save. Use a temporary config and folder.
+
 ## Packaging checks
 
 - Verify install without touching the real home:
@@ -674,10 +681,10 @@ skill).
 ## Single-source linter (`tests/no_duplicated_defaults.rs`)
 
 This test scans every `tests/**/*.rs` file, `tests/common/` included, for literals copied from production
-defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `palette::DEFAULTS`,
+defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `DEFAULT_GRID_MIN_SIDE`, `palette::DEFAULTS`,
 `keybinds::DEFAULTS`, `footer::hints(&Keybinds::default(), footer::Screen::Home)`, and `app::WINDOW_SIZE`:
 
-- seeded TOML lines (`per_page = …`, role hexes, binding lines),
+- seeded TOML lines (`per_page = …`, `grid_min_side = …`, role hexes, binding lines),
 - rendered footer hints (`Enter Copy`, `H/J/K/L Move`, …),
 - the window-size pair (`1056.0, 720.0`).
 

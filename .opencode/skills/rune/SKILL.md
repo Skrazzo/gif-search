@@ -347,12 +347,12 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   animated GIFs, so headless snaps may still show the placeholder before the decode worker
   finishes. Size and scale are part of the content key, so the view and a test must pass the
   **same** size and scale to share one decode. This repo exposes one entry point per use:
-  `media.local_image(path, size_pt, scale)` at `grid::image_side(state.grid_width)` for grid cells
+  `media.local_image(path, size_pt, scale)` at `grid::image_side(state.grid_width, state.config.grid_min_side)` for grid cells
   (home, search and import share one grid, so there is no second size).
 - Paint with `el().size(w, h).pixels_fit(image.pixels(), SurfaceFit::Fill)`. Size the element to
   the source aspect ratio yourself (`fit`), then `rt.presented(key)` asserts the real ratio;
   `SurfaceFit::Fit` letterboxes inside an element rect and hides the painted ratio. Grid cells do
-  the opposite on purpose: always the full `grid::image_side(width)` square with `SurfaceFit::Fit`, so a
+  the opposite on purpose: always the full `grid::image_side(width, min_side)` square with `SurfaceFit::Fit`, so a
   pending and a decoded image occupy the same rect and never jump from crop to contain. `ElementInfo` has no fit-mode field, so
   `tests/ui_images.rs` guards the grid's `Fit` by scanning `src/ui/grid.rs`.
 - Readiness: `Image::size()` is `None` while pending and on error; `is_ready()` is true for both
@@ -573,12 +573,10 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Shell layout and key routing (verified)
 
-- Grid: `row().w_full().flex_wrap().gap(GUTTER).px(INSET)` with children sized explicitly from
-  the measured width (`grid::side(state.grid_width)`, square boxes that stretch to fill the row)
-  gives the responsive columns; measure the real content width with
-  `.on_layout(|s: &mut S, [x, y, w, h]| s.grid_width = w)`. There is no viewport size on `Cx`.
-  Flex cannot keep a wrapped child square, so compute the side; the first commit uses the default
-  `grid_width` and the layout callback re-runs the view once.
+- Grid: build explicit rows using the same column count as keyboard navigation. Flex wrapping can
+  put a fractional-width cell on the wrong row. Compute each square from the measured width
+  with `grid::side(state.grid_width, state.config.grid_min_side)`. The first view uses the
+  default `grid_width` until the grid’s `.on_layout` measures the real width.
 - Per-side padding exists: `.px`, `.py`, `.pt`, `.pb`, `.pl` (and `.ml`/`.mr`). A `text_input`
   draws no fill or border of its own; `ElementInfo.inset` (padding + border, `[l, t, r, b]`) is
   where its text starts, so `rect[0] + inset[0]` is the text inset a test can assert.
@@ -608,6 +606,9 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Startup and app arguments (verified)
 
+- Rune populates `rune::displays()` before invoking app init on desktop and in headless scripts.
+  Display sizes are in physical pixels. Divide by the display scale for logical dimensions.
+
 - Rune's headless CLI flags (`--snap`, `--tree`, `--scene`, …) arrive in `std::env::args`.
   Use `rune::extra_args()` for the app's own words: it parses and strips tooling flags.
   `rune::is_headless()` answers the same question. `--version` is handled in `main` before
@@ -620,6 +621,15 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
   warnings; ignore them.
 
 ## Modals (verified)
+
+- Anchor the shortcut card above its footer hint with `anchored_fit` and mount it without
+  `ui::modal::layer` so it has no backdrop. Put `modal_tx` on the card for focus trapping and
+  dismissal. Keep the list scrollable.
+
+- Use the shared `ui::modal` card, layer, fields, and buttons for multi-field forms. Keep each field's
+  `TextEdit` in the draft and bind it with `.on_edit`.
+- `Tx::open_folder` requires Rune's `native-file-dialog` feature. Read the folder from its
+  answer callback. The callback runs after the sheet returns, so check that the draft still exists.
 
 - Blocking + escape policy lives on the overlay root: `.modal_trap()` makes everything behind
   inert (pointer, hover, keyboard, a11y) and ignores Escape; `.modal(click_outside, dismiss)`

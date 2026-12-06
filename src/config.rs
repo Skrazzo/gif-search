@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
@@ -10,6 +10,8 @@ use toml_edit::{Array, DocumentMut, Item, Table, Value, value};
 use crate::keybinds::{Action, Combo, Keybinds, Platform};
 use crate::theme::Palette;
 use crate::theme::palette;
+
+pub const DEFAULT_GRID_MIN_SIDE: u32 = 198;
 
 pub const DEFAULT_PER_PAGE: u32 = 24;
 pub const MIN_PER_PAGE: u32 = 8;
@@ -20,6 +22,7 @@ pub const MAX_PER_PAGE: u32 = 50;
 pub struct Config {
     pub api_key: Option<String>,
     pub per_page: u32,
+    pub grid_min_side: u32,
     /// Optional, never seeded; resolved to a directory by [`crate::library::paths`].
     pub library_path: Option<String>,
     pub colors: Palette,
@@ -31,6 +34,7 @@ impl Default for Config {
         Self {
             api_key: None,
             per_page: DEFAULT_PER_PAGE,
+            grid_min_side: DEFAULT_GRID_MIN_SIDE,
             library_path: None,
             colors: Palette::default(),
             keybinds: Keybinds::default(),
@@ -147,12 +151,39 @@ pub fn default_path() -> PathBuf {
 
 /// Writes `api_key` into an existing config file, preserving everything else.
 pub fn set_api_key(path: &Path, api_key: &str) -> Result<(), ConfigError> {
+    update_existing(path, |document| set_value(document, "api_key", api_key))
+}
+
+pub(crate) fn set_preferences(
+    path: &Path,
+    grid_min_side: u32,
+    library_path: Option<&str>,
+) -> Result<(), ConfigError> {
+    update_existing(path, |document| {
+        set_value(document, "grid_min_side", i64::from(grid_min_side));
+        if let Some(folder) = library_path {
+            set_value(document, "library_path", folder);
+        } else {
+            document.remove("library_path");
+        }
+    })
+}
+
+fn set_value(document: &mut DocumentMut, key: &str, new_value: impl Into<Value>) {
+    let mut new_value = new_value.into();
+    if let Some(previous) = document.get(key).and_then(Item::as_value) {
+        *new_value.decor_mut() = previous.decor().clone();
+    }
+    document[key] = Item::Value(new_value);
+}
+
+fn update_existing(path: &Path, edit: impl FnOnce(&mut DocumentMut)) -> Result<(), ConfigError> {
     let text = fs::read_to_string(path).map_err(|source| ConfigError::Unreadable {
         path: path.to_path_buf(),
         source,
     })?;
     let mut document = parse(&text, path)?;
-    document["api_key"] = value(api_key);
+    edit(&mut document);
     write(path, &document)
 }
 
@@ -167,6 +198,14 @@ impl Config {
         path: &Path,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Config, ConfigError> {
+        Self::load_for_display(path, env, None)
+    }
+
+    pub(crate) fn load_for_display(
+        path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+        display_height: Option<f64>,
+    ) -> Result<Config, ConfigError> {
         let (mut document, existed) = match fs::read_to_string(path) {
             Ok(text) => (parse(&text, path)?, true),
             Err(error) if error.kind() == ErrorKind::NotFound => (default_document(), false),
@@ -178,7 +217,7 @@ impl Config {
             }
         };
 
-        let changed = seed(&mut document, path)?;
+        let changed = seed(&mut document, path, display_height)?;
         let config = read_config(&document, path, env)?;
         if !existed || changed {
             write(path, &document)?;
@@ -196,15 +235,23 @@ fn parse(text: &str, path: &Path) -> Result<DocumentMut, ConfigError> {
 }
 
 fn write(path: &Path, document: &DocumentMut) -> Result<(), ConfigError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|source| ConfigError::Unreadable {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    }
-    fs::write(path, document.to_string()).map_err(|source| ConfigError::Unreadable {
+    let write = || {
+        let destination = match path.canonicalize() {
+            Ok(destination) => destination,
+            Err(error) if error.kind() == ErrorKind::NotFound => path.to_path_buf(),
+            Err(error) => return Err(error),
+        };
+        let parent = destination
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(document.to_string().as_bytes())?;
+        file.persist(destination).map_err(|error| error.error)?;
+        Ok(())
+    };
+    write().map_err(|source| ConfigError::Unreadable {
         path: path.to_path_buf(),
         source,
     })
@@ -231,7 +278,7 @@ fn default_combos_item(combos: &[&str]) -> Item {
     }
 }
 
-/// A complete config file with every default and no comments.
+/// A new config document before display-dependent settings are seeded.
 fn default_document() -> DocumentMut {
     let mut document = DocumentMut::new();
     document["per_page"] = value(DEFAULT_PER_PAGE as i64);
@@ -253,8 +300,40 @@ fn default_document() -> DocumentMut {
 
 /// Inserts every missing key/role/action and clamps `per_page`. Returns whether the document
 /// changed and therefore needs writing.
-fn seed(document: &mut DocumentMut, path: &Path) -> Result<bool, ConfigError> {
+fn seed(
+    document: &mut DocumentMut,
+    path: &Path,
+    display_height: Option<f64>,
+) -> Result<bool, ConfigError> {
     let mut changed = false;
+
+    if !document.contains_key("grid_min_side") {
+        if let Some((key, legacy)) = document.as_table_mut().remove_entry("grid_columns") {
+            use crate::{app::WINDOW_SIZE, ui::grid};
+            let columns = positive_integer(Some(&legacy), path, "grid_columns")?;
+            let side = ((WINDOW_SIZE.0 - 2.0 * grid::INSET + grid::GUTTER) / columns as f32
+                - grid::GUTTER) as i64;
+            let mut minimum = Value::from(side.max(1));
+            *minimum.decor_mut() = legacy
+                .as_value()
+                .expect("validated integer")
+                .decor()
+                .clone();
+            let key =
+                toml_edit::Key::new("grid_min_side").with_leaf_decor(key.leaf_decor().clone());
+            document
+                .as_table_mut()
+                .insert_formatted(&key, Item::Value(minimum));
+        } else {
+            let minimum = display_height
+                .filter(|height| height.is_finite() && *height > 0.0)
+                .map_or(DEFAULT_GRID_MIN_SIDE, |height| {
+                    (height * 250.0 / 1440.0).round().max(1.0) as u32
+                });
+            document["grid_min_side"] = value(i64::from(minimum));
+        }
+        changed = true;
+    }
 
     match document.get("per_page") {
         None => {
@@ -335,6 +414,8 @@ fn read_config(
             expected: "an integer",
         })? as u32;
 
+    let grid_min_side = positive_integer(document.get("grid_min_side"), path, "grid_min_side")?;
+
     let file_key = match document.get("api_key") {
         None => None,
         Some(item) => Some(
@@ -370,10 +451,22 @@ fn read_config(
     Ok(Config {
         api_key,
         per_page,
+        grid_min_side,
         library_path,
         colors,
         keybinds,
     })
+}
+
+fn positive_integer(item: Option<&Item>, path: &Path, key: &str) -> Result<u32, ConfigError> {
+    item.and_then(Item::as_integer)
+        .and_then(|number| u32::try_from(number).ok())
+        .filter(|&number| number > 0)
+        .ok_or_else(|| ConfigError::InvalidValue {
+            path: path.to_path_buf(),
+            key: key.to_owned(),
+            expected: "a positive 32-bit integer",
+        })
 }
 
 fn read_colors(document: &DocumentMut, path: &Path) -> Result<Palette, ConfigError> {

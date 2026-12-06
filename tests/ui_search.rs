@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use common::{footer_text, key_event};
 use gif_search::app::{self, AppState, Mode, view};
+use gif_search::config::DEFAULT_GRID_MIN_SIDE;
 use gif_search::config::DEFAULT_PER_PAGE;
 use gif_search::keybinds::{Action, Combo};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
@@ -458,7 +459,11 @@ fn a_new_search_resets_the_scroll_to_the_top() {
     runtime.poll = Some(app::poll);
     runtime.frame(0.0);
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height(app::WINDOW_SIZE.0));
+        tx.scroll_to_instant(
+            "grid",
+            0.0,
+            20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+        );
     });
     for _ in 0..4 {
         frame(&mut runtime);
@@ -567,7 +572,11 @@ fn escape_on_klipy_results_returns_to_the_home_library() {
     let mut runtime = search_with_library(dir.path(), results);
     assert_eq!(runtime.presented_focus_key().as_deref(), Some("cell-r000"));
     runtime.update(|_, tx: &mut Tx| {
-        tx.scroll_to_instant("grid", 0.0, 20.0 * media::row_height(app::WINDOW_SIZE.0));
+        tx.scroll_to_instant(
+            "grid",
+            0.0,
+            20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+        );
     });
     for _ in 0..4 {
         frame(&mut runtime);
