@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use common::{QuerySource, cell_keys, fixture, press};
 use gif_search::app::{self, AppState, view};
-use gif_search::config::DEFAULT_GRID_MIN_SIDE;
+use gif_search::config::DEFAULT_GRID_COLUMNS;
 use gif_search::keybinds::Action;
 use gif_search::library::{Kind, Library, Source};
 use gif_search::ui::{grid, media};
@@ -319,7 +319,7 @@ fn a_filter_that_shrinks_the_list_clamps_the_scroll_offset() {
     let mut runtime = render(state);
     scroll_to(
         &mut runtime,
-        20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+        20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
     );
     assert!(runtime.state.scroll_y > 0.0, "the library scrolled");
 
@@ -348,7 +348,7 @@ fn escape_from_the_search_field_keeps_the_scroll_offset() {
     let mut runtime = render(state);
     scroll_to(
         &mut runtime,
-        20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+        20.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
     );
     let scrolled = runtime.state.scroll_y;
     assert!(scrolled > 0.0);
@@ -382,7 +382,7 @@ fn deleting_a_library_item_keeps_the_scroll_offset() {
     runtime.update(|state, _| state.selected = 40);
     scroll_to(
         &mut runtime,
-        10.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+        10.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
     );
     let scrolled = runtime.state.scroll_y;
     assert!(scrolled > 0.0);

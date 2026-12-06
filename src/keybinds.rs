@@ -168,6 +168,14 @@ pub struct Combo {
     pub key: ComboKey,
 }
 
+pub const SETTINGS_SHORTCUT: Combo = Combo {
+    ctrl: true,
+    cmd: false,
+    shift: false,
+    alt: false,
+    key: ComboKey::Text('.'),
+};
+
 impl Combo {
     /// Parses `modifier+…+key`, e.g. `ctrl+shift+enter`.
     pub fn parse(input: &str) -> Result<Combo, ComboError> {

@@ -9,7 +9,7 @@ mod common;
 
 use common::{fixture, image_side, render};
 use gif_search::app::{self, AppState, view};
-use gif_search::config::DEFAULT_GRID_MIN_SIDE;
+use gif_search::config::DEFAULT_GRID_COLUMNS;
 use gif_search::keybinds::Action;
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
 use gif_search::library::Library;
@@ -64,13 +64,13 @@ fn start(dir: &Path, source: Rc<dyn GifSource>) -> AppState {
 /// The item indices the media window admits right now.
 fn window_items(state: &AppState) -> Vec<usize> {
     let items = state.visible_items();
-    let columns = grid::columns(state.grid_width, state.config.grid_min_side);
+    let columns = grid::columns(state.grid_width, state.config.grid_columns);
     let rows = items.len().div_ceil(columns);
     let visible = media::window(
         state.grid_viewport_h,
         state.scroll_y,
         rows,
-        media::row_height(state.grid_width, state.config.grid_min_side),
+        media::row_height(state.grid_width, state.config.grid_columns),
     );
     let mut indices: Vec<usize> = visible
         .flat_map(|row| (0..columns).map(move |column| row * columns + column))
@@ -108,9 +108,9 @@ fn a_large_library_decodes_only_the_visible_window() {
     let runtime = render(start(dir.path(), source));
 
     let state = &runtime.state;
-    let columns = grid::columns(state.grid_width, state.config.grid_min_side);
+    let columns = grid::columns(state.grid_width, state.config.grid_columns);
     let rows_below_fold = (state.grid_viewport_h
-        / media::row_height(state.grid_width, state.config.grid_min_side))
+        / media::row_height(state.grid_width, state.config.grid_columns))
     .ceil() as usize
         + 1;
     let window_len = (rows_below_fold * columns).min(state.items.len());
@@ -184,7 +184,7 @@ fn the_selection_scrolls_back_into_view_after_the_grid_scrolled_far_away() {
     library_dir(dir.path(), 200);
     let source: Rc<dyn GifSource> = Rc::new(FakeSource::default());
     let mut runtime = render(start(dir.path(), source));
-    let row_h = media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE);
+    let row_h = media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS);
 
     runtime.update(|_, tx: &mut Tx| tx.scroll_to_instant("grid", 0.0, 30.0 * row_h));
     for _ in 0..4 {
@@ -202,7 +202,7 @@ fn the_selection_scrolls_back_into_view_after_the_grid_scrolled_far_away() {
     let selected = runtime.state.selected;
     assert_eq!(
         selected,
-        grid::columns(runtime.state.grid_width, runtime.state.config.grid_min_side)
+        grid::columns(runtime.state.grid_width, runtime.state.config.grid_columns)
     );
     assert!(
         window_items(&runtime.state).contains(&selected),
@@ -227,7 +227,7 @@ fn scrolling_one_row_admits_the_next_row_and_drops_the_first() {
         tx.scroll_to_instant(
             "grid",
             0.0,
-            media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
     });
     for _ in 0..4 {
@@ -238,7 +238,7 @@ fn scrolling_one_row_admits_the_next_row_and_drops_the_first() {
     assert!(runtime.state.scroll_y > 0.0, "the scroll offset is tracked");
     assert_eq!(
         after[0],
-        before[0] + grid::columns(runtime.state.grid_width, runtime.state.config.grid_min_side)
+        before[0] + grid::columns(runtime.state.grid_width, runtime.state.config.grid_columns)
     );
     assert!(
         !after.contains(&first),
@@ -271,7 +271,7 @@ fn scrolling_away_and_back_reuses_the_selected_cells_decode() {
         tx.scroll_to_instant(
             "grid",
             0.0,
-            5.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            5.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
     });
     for _ in 0..4 {
@@ -316,7 +316,7 @@ fn scrolled_away_animations_stop_and_idle_frames_do_not_commit() {
         tx.scroll_to_instant(
             "grid",
             0.0,
-            5.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            5.0 * media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
     });
     for _ in 0..4 {
@@ -480,7 +480,7 @@ fn scrolling_the_search_grid_fetches_the_next_rows_thumbnails() {
         tx.scroll_to_instant(
             "grid",
             0.0,
-            media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            media::row_height(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
     });
     drain_thumbnails(&mut runtime, 60);

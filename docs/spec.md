@@ -60,12 +60,12 @@ macOS.
 - [x] Config file lives at `~/.config/gif-search/config.toml`.
 - [x] `api_key` setting; the `KLIPY_API_KEY` environment variable takes precedence and is never written back to the file.
 - [x] `per_page` setting, default 24, clamped to 8–50 (Klipy's API minimum and maximum).
-- [x] `grid_min_side` sets the minimum thumbnail cell side in logical pixels for all grids. It defaults to 198 and accepts a positive integer. Smaller values fit more columns.
+- [x] `grid_columns` sets the number of columns on all grids. It defaults to 5 and accepts a positive integer. An older `grid_min_side` setting migrates to the matching column count at the default window width.
 - [x] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected.
 - [x] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
-- [x] The file is read once at startup; edits require a restart.
-- [x] Ctrl+. opens Settings over the active grid or search field. Edit the thumbnail size and library folder there, browse for a folder, or clear the folder field to use the default. Save writes both values to the config. Thumbnail size applies immediately, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
+- [x] Manual config edits take effect on the next launch.
+- [x] Ctrl+. opens Settings over the active grid or search field, and the footer lists the shortcut. Edit the column count and library folder there, browse for a folder, or clear the folder field to use the default. Save writes both values to the config. Column count applies immediately, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
 - [x] A missing file is created with every default section filled in.
 - [x] When the file exists, missing keys are filled with their defaults and written back; existing values, unknown top-level keys, and comments are preserved (use `toml_edit`). An unknown action name in `[keybinds]` is an invalid binding.
 - [x] Malformed TOML, unreadable files, invalid hex colours, invalid keybindings, duplicate bindings, and an invalid `library_path` produce a blocking error modal naming the file and the problem; the app does not silently fall back.
@@ -122,7 +122,7 @@ Example file:
 ```toml
 api_key = "your-key"   # optional; KLIPY_API_KEY wins
 per_page = 24
-grid_min_side = 198
+grid_columns = 5
 # library_path = "~/Seafile/Pictures/gifs"   # optional; defaults to ~/.local/state/gif-search
 
 [colors]
@@ -177,13 +177,13 @@ quit = "esc"
 - [x] The back arrow sits on the same text line as the search text or title beside it (shared baseline).
 - [x] The back button does what the `quit` binding does on that screen's grid: it returns to the home screen. It is not shown on the home screen.
 - [x] The grid starts 8 px below the divider, and its left and right edges line up with the search box text inset (16 px from the window edge).
-- [x] The grid is responsive: cells are square with 8 px gutters. The grid fits as many complete columns as `grid_min_side` allows, keeps at least one column, and stretches the cells equally to fill the row. At the default 1056 px window width, five columns fit.
+- [x] The grid uses square cells with 8 px gutters. The configured number of columns fills the row, with fewer columns only when the window is too narrow to fit the gutters and cells.
 - [x] A cell is a `surface` box with 4 px inner padding holding the media (4 px clear on every side, including when selected: the selection ring is drawn just outside the box), and a caption line under the box, outside it: the name on the left, truncated, and the file size on the right in `muted`, or in `accent` for a library entry with `compression_failed` (see Library and compression), as a sign the GIF could not be compressed.
 - [x] File size reads `412 KB` below 1 MB and `1.2 MB` from there up (1024-based). Library and import cells read it from the file; a search result shows the size Klipy reported and no size when it reported none.
 - [x] A visible cell whose media is still on its way shows the text `Loading...` in `muted` in place of the media.
 - [x] Every corner radius is 8 px: grid cells, buttons, inputs, the modal and the drop zone. The checkbox (3 px on a small box) and the progress bar (a pill) keep their own.
 - [x] Every grid in the app (home, search, import) uses this same cell and the same movement bindings.
-- [x] Selecting a cell never changes its size or moves its neighbours; only resizing the window reflows the grid.
+- [x] Selecting a cell never changes its size or moves its neighbours; resizing the window or changing the column count reflows the grid.
 - [x] The footer has a 1 px top border using the `border` colour and lists the configured
   keybindings for the current screen (the first combo of each action), each key in brackets in the `accent` colour followed by its
   description in `muted`, wrapping as needed.

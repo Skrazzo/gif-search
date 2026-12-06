@@ -13,7 +13,7 @@ use crate::cli::{self, Command};
 use crate::clipboard::{Clipboard, EmptyClipboard, SystemClipboard};
 use crate::command::{CommandRunner, SystemRunner};
 use crate::config::{self, Config};
-use crate::keybinds::{Action, Combo, ComboKey};
+use crate::keybinds::{Action, SETTINGS_SHORTCUT};
 use crate::klipy::{EmptySource, GifResult, GifSource, HttpSource, Media};
 use crate::library::{self, Entry, Kind, Library, paths};
 use crate::requirements;
@@ -1053,18 +1053,11 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         return false;
     }
 
-    let settings = Combo {
-        ctrl: true,
-        cmd: false,
-        shift: false,
-        alt: false,
-        key: ComboKey::Text('.'),
-    };
-    if settings.matches(event) && state.settings.is_none() {
-        let mut size = TextEdit::new(state.config.grid_min_side.to_string());
-        size.set_selection(0, size.text.len());
+    if SETTINGS_SHORTCUT.matches(event) && state.settings.is_none() {
+        let mut columns = TextEdit::new(state.config.grid_columns.to_string());
+        columns.set_selection(0, columns.text.len());
         state.settings = Some(settings::Draft {
-            grid_min_side: size,
+            grid_columns: columns,
             library_path: TextEdit::new(state.config.library_path.as_deref().unwrap_or_default()),
             return_to_search: state.query.focused,
             error: None,
@@ -1196,7 +1189,7 @@ fn bound(state: &AppState, event: &rune::KeyEvent, action: Action) -> bool {
 fn move_selection(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let bound = |action: Action| bound(state, event, action);
     let count = state.visible_items().len();
-    let columns = grid::columns(state.grid_width, state.config.grid_min_side);
+    let columns = grid::columns(state.grid_width, state.config.grid_columns);
 
     let next = if bound(Action::MoveLeft) {
         Some(state.selected.saturating_sub(1))
@@ -1394,8 +1387,8 @@ pub(crate) fn save_settings(state: &mut AppState, tx: &mut Tx) {
     let Some(draft) = state.settings.as_mut() else {
         return;
     };
-    let Ok(size @ 1..) = draft.grid_min_side.text.trim().parse::<u32>() else {
-        draft.error = Some("Enter a positive whole number for thumbnail size.".to_owned());
+    let Ok(columns @ 1..) = draft.grid_columns.text.trim().parse::<u32>() else {
+        draft.error = Some("Enter a positive whole number of columns.".to_owned());
         return;
     };
     let input = draft.library_path.text.trim();
@@ -1408,12 +1401,12 @@ pub(crate) fn save_settings(state: &mut AppState, tx: &mut Tx) {
         draft.error = Some(error.to_string());
         return;
     }
-    if let Err(error) = config::set_preferences(&state.config_path, size, folder) {
+    if let Err(error) = config::set_preferences(&state.config_path, columns, folder) {
         draft.error = Some(error.to_string());
         return;
     }
 
-    state.config.grid_min_side = size;
+    state.config.grid_columns = columns;
     state.config.library_path = folder.map(str::to_owned);
     close_settings(state, tx);
     if folder_changed {

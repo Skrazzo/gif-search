@@ -3,7 +3,7 @@
 use rune::tok::type_;
 use rune::{Color, El, Span, col, el, text};
 
-use crate::keybinds::{Action, Keybinds};
+use crate::keybinds::{Action, Keybinds, SETTINGS_SHORTCUT};
 use crate::theme::Palette;
 
 /// The screen whose bindings the footer lists.
@@ -14,7 +14,7 @@ pub enum Screen {
     Import,
 }
 
-/// Hints built from the configured bindings for one screen, never hard-coded. Each key sits in
+/// Hints built from the bindings for one screen. Each key sits in
 /// square brackets so [`view`] can paint it in the accent colour over the muted description.
 pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
     let key = |action: Action| {
@@ -66,6 +66,7 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
             parts.push(format!("{key} {label}"));
         }
     }
+    parts.push(format!("[{}] settings", SETTINGS_SHORTCUT.render()));
     parts.join("  ·  ")
 }
 

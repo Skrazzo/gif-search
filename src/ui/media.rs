@@ -49,8 +49,8 @@ fn animation_limits() -> ImageLimits {
 
 /// The height of one grid row in a grid `width` wide: the square box, its caption and the
 /// gutter below.
-pub fn row_height(width: f32, min_side: u32) -> f32 {
-    side(width, min_side) + CAPTION_GAP + CAPTION_HEIGHT + GUTTER
+pub fn row_height(width: f32, column_count: u32) -> f32 {
+    side(width, column_count) + CAPTION_GAP + CAPTION_HEIGHT + GUTTER
 }
 
 /// The rows whose media must be ready: everything intersecting the viewport, plus
@@ -582,7 +582,7 @@ pub fn media_key(item: &GifResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::DEFAULT_GRID_MIN_SIDE;
+    use crate::config::DEFAULT_GRID_COLUMNS;
     use proptest::prelude::*;
 
     proptest! {
@@ -611,7 +611,7 @@ mod tests {
 
     /// The row numbers the viewport covers at `scroll_y`.
     fn visible_rows(viewport_h: f32, scroll_y: f32) -> Range<usize> {
-        let row = row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE);
+        let row = row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS);
         let first = (scroll_y / row).floor() as usize;
         let end = ((scroll_y + viewport_h) / row).ceil() as usize;
         first..end
@@ -619,12 +619,12 @@ mod tests {
 
     #[test]
     fn window_starts_at_the_top_with_one_overscan_row_below() {
-        let viewport = 2.0 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE);
+        let viewport = 2.0 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS);
         let range = window(
             viewport,
             0.0,
             10,
-            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
         let visible = visible_rows(viewport, 0.0);
         assert_eq!(range.start, 0);
@@ -634,13 +634,13 @@ mod tests {
 
     #[test]
     fn window_mid_scroll_starts_at_the_first_visible_row() {
-        let scroll = 3.0 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE) + 10.0;
-        let viewport = 2.0 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE);
+        let scroll = 3.0 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS) + 10.0;
+        let viewport = 2.0 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS);
         let range = window(
             viewport,
             scroll,
             10,
-            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
         let visible = visible_rows(viewport, scroll);
         assert_eq!(range.start, visible.start);
@@ -653,12 +653,12 @@ mod tests {
     fn window_clamps_at_the_last_page() {
         let rows = 5;
         let scroll =
-            (rows - 1) as f32 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE);
+            (rows - 1) as f32 * row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS);
         let range = window(
-            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
             scroll,
             rows,
-            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
         assert_eq!(range.end, rows);
         assert_eq!(range.start, rows - 1);
@@ -670,7 +670,7 @@ mod tests {
             10.0,
             0.0,
             3,
-            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+            row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS),
         );
         assert_eq!(range, 0..2);
     }
@@ -682,7 +682,7 @@ mod tests {
                 720.0,
                 0.0,
                 0,
-                row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE)
+                row_height(crate::app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS)
             ),
             0..0
         );

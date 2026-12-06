@@ -28,10 +28,7 @@ fn missing_file_is_created_with_every_default() {
     );
 
     let text = read(&path);
-    assert!(text.contains(&format!(
-        "grid_min_side = {}",
-        config::DEFAULT_GRID_MIN_SIDE
-    )));
+    assert!(text.contains(&format!("grid_columns = {}", config::DEFAULT_GRID_COLUMNS)));
     assert!(
         text.contains(&format!("per_page = {DEFAULT_PER_PAGE}")),
         "created config lacks the default page size:\n{text}"
@@ -61,21 +58,32 @@ fn missing_file_is_created_with_every_default() {
 }
 
 #[test]
-fn thumbnail_minimum_is_seeded_and_invalid_values_are_rejected() {
+fn column_count_is_seeded_and_invalid_values_are_rejected() {
     let (_dir, path) = config_file("# keep this comment\n");
     let config = Config::load_with_env(&path, &no_env).unwrap();
-    assert_eq!(config.grid_min_side, config::DEFAULT_GRID_MIN_SIDE);
+    assert_eq!(config.grid_columns, config::DEFAULT_GRID_COLUMNS);
     let text = read(&path);
     assert!(text.contains("# keep this comment"));
-    assert!(text.contains(&format!("grid_min_side = {}", config.grid_min_side)));
+    assert!(text.contains(&format!("grid_columns = {}", config.grid_columns)));
 
     for invalid in ["0", "-1", "200.5", "4294967296"] {
-        fs::write(&path, format!("grid_min_side = {invalid}\n")).unwrap();
+        fs::write(&path, format!("grid_columns = {invalid}\n")).unwrap();
         assert!(matches!(
             Config::load_with_env(&path, &no_env),
-            Err(ConfigError::InvalidValue { key, .. }) if key == "grid_min_side"
+            Err(ConfigError::InvalidValue { key, .. }) if key == "grid_columns"
         ));
     }
+}
+
+#[test]
+fn legacy_thumbnail_minimum_migrates_to_the_matching_default_window_column_count() {
+    let (_dir, path) = config_file("# keep this\ngrid_min_side = 250 # layout\n");
+    let config = Config::load_with_env(&path, &no_env).unwrap();
+    assert_eq!(config.grid_columns, 4);
+    let text = read(&path);
+    assert!(!text.contains("grid_min_side"));
+    assert!(text.contains("# keep this\ngrid_columns = 4 # layout"));
+    assert_eq!(Config::load_with_env(&path, &no_env).unwrap(), config);
 }
 
 #[test]

@@ -19,6 +19,8 @@ fn open(runtime: &mut Runtime<AppState>) {
 #[test]
 fn settings_shortcut_opens_from_search_and_escape_restores_focus() {
     let mut runtime = common::render(AppState::default());
+    let shortcut = gif_search::keybinds::Combo::parse("ctrl+.").unwrap();
+    assert!(common::footer_text(&runtime).contains(&format!("[{}] settings", shortcut.render())));
     common::click(&mut runtime, "search");
     open(&mut runtime);
     runtime.key(KeyEvent {
@@ -31,9 +33,9 @@ fn settings_shortcut_opens_from_search_and_escape_restores_focus() {
 }
 
 #[test]
-fn save_applies_size_and_persists_the_folder_selected_in_the_picker() {
+fn save_applies_columns_and_persists_the_folder_selected_in_the_picker() {
     let (dir, path) =
-        common::config_file("# user comment\ngrid_min_side = 250 # size note\ncustom = true\n");
+        common::config_file("# user comment\ngrid_columns = 4 # column note\ncustom = true\n");
     let folder = dir.path().join("GIF library");
     std::fs::create_dir(&folder).unwrap();
     let mut runtime = common::render(AppState {
@@ -43,7 +45,7 @@ fn save_applies_size_and_persists_the_folder_selected_in_the_picker() {
     });
     open(&mut runtime);
     runtime.key(KeyEvent {
-        key: Key::Text("175".into()),
+        key: Key::Text("7".into()),
         mods: Mods::default(),
     });
     common::advance(&mut runtime, 2);
@@ -57,9 +59,9 @@ fn save_applies_size_and_persists_the_folder_selected_in_the_picker() {
     common::click(&mut runtime, "settings-save");
 
     assert!(runtime.find("settings-card").is_none());
-    assert_eq!(runtime.state.config.grid_min_side, 175);
+    assert_eq!(runtime.state.config.grid_columns, 7);
     let loaded = Config::load_with_env(&path, &common::no_env).unwrap();
-    assert_eq!(loaded.grid_min_side, 175);
+    assert_eq!(loaded.grid_columns, 7);
     assert_eq!(loaded.library_path.as_deref(), folder.to_str());
     assert!(
         runtime.state.library.is_none(),
@@ -67,7 +69,7 @@ fn save_applies_size_and_persists_the_folder_selected_in_the_picker() {
     );
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(saved.contains("# user comment"));
-    assert!(saved.contains("grid_min_side = 175 # size note"));
+    assert!(saved.contains("grid_columns = 7 # column note"));
     assert!(saved.contains("custom = true"));
 }
 

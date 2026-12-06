@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gif_search::app::{self, AppState, Mode, StartOptions, view};
 use gif_search::command::{CommandError, CommandRunner};
-use gif_search::config::DEFAULT_GRID_MIN_SIDE;
+use gif_search::config::DEFAULT_GRID_COLUMNS;
 use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Media, Page};
 use gif_search::library::Library;
@@ -187,7 +187,7 @@ pub fn cell_keys(runtime: &Runtime<AppState>) -> Vec<String> {
 
 /// The cell image side at the default window width, the size the view decodes at.
 pub fn image_side() -> f32 {
-    grid::image_side(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE)
+    grid::image_side(app::WINDOW_SIZE.0, DEFAULT_GRID_COLUMNS)
 }
 
 /// A remote search result whose copy tier is a 320×200 GIF.
