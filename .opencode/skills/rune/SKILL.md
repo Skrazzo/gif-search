@@ -619,10 +619,10 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Modals (verified)
 
-- Place the shortcut card in the lower-right corner by overriding the shared modal layer with
-  `.justify_end().items_end()`. Keep its list scrollable inside the card.
+- Anchor the shortcut card above its footer hint with `anchored_fit`. The shortcut card itself
+  traps focus and handles light dismissal, so the footer stays undimmed. Keep the list scrollable.
 
-- Use the shared `ui::modal` card, layer, and buttons for multi-field forms. Keep each field's
+- Use the shared `ui::modal` card, layer, fields, and buttons for multi-field forms. Keep each field's
   `TextEdit` in the draft and bind it with `.on_edit`.
 - `Tx::open_folder` requires Rune's `native-file-dialog` feature. Read the folder from its
   answer callback. The callback runs after the sheet returns, so check that the draft still exists.

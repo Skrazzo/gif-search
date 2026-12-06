@@ -1,8 +1,8 @@
 use rune::tok::type_;
-use rune::{El, FileDialogOptions, TextEdit, Tx, col, row, text, text_input};
+use rune::{El, FileDialogOptions, TextEdit, Tx, col, row, text};
 
 use crate::app::AppState;
-use crate::theme::{Palette, RADIUS};
+use crate::theme::Palette;
 use crate::ui::modal;
 
 pub struct Draft {
@@ -13,7 +13,7 @@ pub struct Draft {
 }
 
 pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
-    let size = field(
+    let size = modal::field(
         &draft.grid_min_side,
         "settings-thumbnail-size",
         "Minimum thumbnail size (px)",
@@ -23,7 +23,7 @@ pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
     .on_edit(|state: &mut AppState| &mut state.settings.as_mut().unwrap().grid_min_side)
     .on_submit(crate::app::save_settings);
 
-    let folder = field(
+    let folder = modal::field(
         &draft.library_path,
         "settings-library-folder",
         "Library folder",
@@ -33,8 +33,7 @@ pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
     .on_edit(|state: &mut AppState| &mut state.settings.as_mut().unwrap().library_path)
     .on_submit(crate::app::save_settings);
 
-    let mut card = modal::card("settings-card", colors)
-        .child(text("Settings").font(type_::TITLE).color(colors.text))
+    let mut card = modal::card("settings-card", "settings-title", "Settings", colors)
         .child(
             col()
                 .w_full()
@@ -111,19 +110,6 @@ pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
         .label("Settings")
         .px(16.0)
         .modal_tx(false, crate::app::close_settings)
-}
-
-fn field(edit: &TextEdit, key: &'static str, label: &'static str, colors: Palette) -> El {
-    text_input(edit, type_::BODY)
-        .key(key)
-        .label(label)
-        .single_line()
-        .color(colors.text)
-        .w_full()
-        .h(40.0)
-        .padding(10.0)
-        .radius(RADIUS)
-        .fill(colors.background)
 }
 
 fn browse(state: &mut AppState, tx: &mut Tx) {

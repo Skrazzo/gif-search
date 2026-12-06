@@ -184,7 +184,7 @@ quit = "esc"
 - [x] Every corner radius is 8 px: grid cells, buttons, inputs, the modal and the drop zone. The checkbox (3 px on a small box) and the progress bar (a pill) keep their own.
 - [x] Every grid in the app (home, search, import) uses this same cell and the same movement bindings.
 - [x] Selecting a cell never changes its size or moves its neighbours; resizing the window or changing the minimum thumbnail size reflows the grid.
-- [x] The footer has a 1 px top border using the `border` colour. It shows the first binding for movement, copy, search and quit or back where they apply, plus remove on the import screen and Settings. Keys appear in brackets in the `accent` colour, with descriptions in `muted`. The hints wrap as needed.
+- [x] The footer has a full-width 1 px top border using the `border` colour. Its contents use the same horizontal inset as the search box and grid. It shows the first binding for movement, copy, search and quit or back where they apply, plus remove on the import screen and Settings. Keys appear in brackets in the `accent` colour, with descriptions in `muted`. The hints wrap as needed.
 - [x] The footer doubles as the status line: transient messages replace its content temporarily, then the hints return.
 - [x] All colours come from the config (see Configuration).
 
@@ -317,7 +317,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
   focused returns from Klipy results to the home library with the full list (query cleared), and
   on the home grid quits the app.
 - [x] After deleting, the home screen stays up rather than returning to the last search.
-- [x] Ctrl+? or the Shortcuts footer button opens a modal in the bottom-right corner. It lists every configured binding, including alternate keys, and the fixed Settings and Shortcuts shortcuts. Escape, Ctrl+?, Close, or clicking outside dismisses it.
+- [x] Ctrl+? or the Shortcuts footer hint opens a panel directly above the hint, leaving the footer undimmed. It lists every configured binding, including alternate keys, and the fixed Settings and Shortcuts shortcuts. Escape, Ctrl+?, or clicking outside dismisses it.
 
 ## Packaging and dev tooling
 

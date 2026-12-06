@@ -97,7 +97,7 @@ fn invalid_folder_keeps_the_draft_open_and_cancel_discards_it() {
 }
 
 #[test]
-fn shortcuts_opens_in_the_bottom_right_and_shows_all_alternate_bindings() {
+fn shortcuts_opens_above_its_hint_and_shows_all_alternate_bindings() {
     use gif_search::keybinds::{Action, Combo};
     let mut state = AppState::default();
     let combos = [
@@ -124,9 +124,11 @@ fn shortcuts_opens_in_the_bottom_right_and_shows_all_alternate_bindings() {
     runtime.key(keys.clone());
     common::advance(&mut runtime, 4);
     let [x, y, width, height] = common::rect(&runtime, "shortcuts-card");
-    let (screen_width, screen_height) = gif_search::app::WINDOW_SIZE;
-    assert!((x + width - (screen_width - 16.0)).abs() < 0.5);
-    assert!((y + height - (screen_height - 16.0)).abs() < 0.5);
+    let [hint_x, hint_y, hint_width, _] = common::rect(&runtime, "footer-shortcuts");
+    assert!(runtime.find("shortcuts-close").is_none());
+    assert!((x + width - hint_x - hint_width).abs() < 0.5);
+    assert!(y + height < hint_y);
+    assert!(runtime.find("modal-backdrop").is_none());
     assert!(
         runtime
             .elements()
@@ -138,4 +140,19 @@ fn shortcuts_opens_in_the_bottom_right_and_shows_all_alternate_bindings() {
     common::advance(&mut runtime, 4);
     assert!(runtime.find("shortcuts-card").is_none());
     assert_eq!(runtime.presented_focus_key().as_deref(), Some("search"));
+
+    common::click(&mut runtime, "footer-shortcuts");
+    assert!(runtime.find("shortcuts-card").is_some());
+    common::click(&mut runtime, "search");
+    assert!(runtime.find("shortcuts-card").is_none());
+
+    common::click(&mut runtime, "footer-shortcuts");
+    assert!(runtime.find("shortcuts-card").is_some());
+    runtime.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    common::advance(&mut runtime, 4);
+    assert!(runtime.find("shortcuts-card").is_none());
+    assert!(!runtime.state.quit_requested);
 }

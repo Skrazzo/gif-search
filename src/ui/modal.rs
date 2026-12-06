@@ -92,17 +92,42 @@ pub struct Handlers<S: 'static> {
     pub action: ActionHandler<S>,
 }
 
-pub(super) fn card(key: &'static str, colors: Palette) -> El {
+pub(super) fn card(key: &'static str, title_key: &'static str, title: &str, colors: Palette) -> El {
     col()
         .key(key)
         .w_full()
         .max_w(560.0)
         .max_h(680.0)
         .gap(16.0)
-        .padding(24.0)
+        .padding(16.0)
         .radius(RADIUS)
         .fill(colors.surface)
         .border(1.0, colors.border)
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(title)
+                        .key(title_key)
+                        .font(type_::TITLE)
+                        .color(colors.text),
+                )
+                .child(el().w_full().h(1.0).fill(colors.muted)),
+        )
+}
+
+pub(super) fn field(edit: &TextEdit, key: &'static str, label: &str, colors: Palette) -> El {
+    text_input(edit, type_::BODY)
+        .key(key)
+        .label(label)
+        .single_line()
+        .color(colors.text)
+        .w_full()
+        .h(40.0)
+        .padding(10.0)
+        .radius(RADIUS)
+        .fill(colors.background)
 }
 
 pub(super) fn layer(key: &'static str, card: El, colors: Palette) -> El {
@@ -143,31 +168,24 @@ pub(super) fn button(key: &'static str, label: &str, colors: Palette, primary: b
 /// Renders a blocking modal over its host. The layer behind receives no pointer or key events;
 /// Escape is ignored unless the modal is dismissable.
 pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -> El {
-    let mut card = card("modal-card", colors)
-        .child(
-            text(modal.title.clone())
-                .key("modal-title")
-                .font(type_::TITLE)
-                .color(colors.text),
-        )
-        .child(
-            col()
-                .key("modal-message-box")
-                .w_full()
-                .min_h(0.0)
-                .max_h(360.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .child(
-                    text(modal.message.clone())
-                        .key("modal-message")
-                        .font(type_::BODY)
-                        .color(colors.text)
-                        .w_full()
-                        .wrap(),
-                ),
-        );
+    let mut card = card("modal-card", "modal-title", &modal.title, colors).child(
+        col()
+            .key("modal-message-box")
+            .w_full()
+            .min_h(0.0)
+            .max_h(360.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(
+                text(modal.message.clone())
+                    .key("modal-message")
+                    .font(type_::BODY)
+                    .color(colors.text)
+                    .w_full()
+                    .wrap(),
+            ),
+    );
 
     if let Some(link) = &modal.link {
         let action = handlers.action.clone();
@@ -194,18 +212,9 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
     if let Some(input) = &modal.input {
         let edit = handlers.edit.expect("an input modal needs Handlers::edit");
         let on_enter = handlers.action.clone();
-        let field = text_input(&input.edit, type_::BODY)
-            .key("modal-input")
-            .label(&modal.title)
-            .single_line()
+        let field = field(&input.edit, "modal-input", &modal.title, colors)
             .autofocus()
             .placeholder("Paste here", colors.muted)
-            .color(colors.text)
-            .w_full()
-            .h(40.0)
-            .padding(10.0)
-            .radius(RADIUS)
-            .fill(colors.background)
             .on_edit(edit)
             .on_submit(move |state: &mut S, _tx| {
                 let value = edit(state).text.clone();

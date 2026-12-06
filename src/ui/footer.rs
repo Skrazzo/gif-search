@@ -1,12 +1,15 @@
 //! Footer: per-screen binding hints, or a transient status message.
 
 use rune::tok::type_;
-use rune::{Color, El, ScrollSpec, Span, col, el, row, text};
+use rune::{Align, Color, Cursor, El, ScrollSpec, Side, Span, col, el, row, text};
 
 use crate::app::{close_shortcuts, on_key, open_shortcuts};
 use crate::keybinds::{Action, Combo, Keybinds, SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT};
-use crate::theme::Palette;
-use crate::ui::modal;
+use crate::theme::{Palette, RADIUS};
+use crate::ui::{grid, modal};
+
+const SHORTCUTS_HINT: &str = "footer-shortcuts";
+const SHORTCUTS_TITLE: &str = "Keyboard shortcuts";
 
 /// The screen whose bindings the footer lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +93,8 @@ pub fn view(colors: Palette, keybinds: &Keybinds, status: Option<&str>, screen: 
         }
     };
 
+    let shortcut_hint = format!("[{}] shortcuts", SHORTCUTS_SHORTCUT.render());
+    let shortcut_spans = bracket_spans(&shortcut_hint, colors.accent);
     col()
         .key("footer")
         .w_full()
@@ -102,6 +107,7 @@ pub fn view(colors: Palette, keybinds: &Keybinds, status: Option<&str>, screen: 
         .child(
             row()
                 .w_full()
+                .px(grid::INSET)
                 .center_y()
                 .child(
                     text(content)
@@ -110,19 +116,24 @@ pub fn view(colors: Palette, keybinds: &Keybinds, status: Option<&str>, screen: 
                         .color(color)
                         .grow(1.0)
                         .min_w(0.0)
-                        .padding(8.0)
+                        .py(8.0)
                         .wrap()
                         .spans(spans),
                 )
                 .child(
-                    modal::button(
-                        "footer-shortcuts",
-                        &format!("[{}] shortcuts", SHORTCUTS_SHORTCUT.render()),
-                        colors,
-                        false,
-                    )
-                    .press_on_return()
-                    .on_press(open_shortcuts),
+                    el().key(SHORTCUTS_HINT)
+                        .role("button")
+                        .label(&shortcut_hint)
+                        .focusable(true)
+                        .cursor(Cursor::Pointer)
+                        .press_on_return()
+                        .on_press(open_shortcuts)
+                        .child(
+                            text(shortcut_hint)
+                                .font(type_::LABEL)
+                                .color(colors.muted)
+                                .spans(shortcut_spans),
+                        ),
                 ),
         )
 }
@@ -149,6 +160,9 @@ pub(crate) fn shortcuts(keybinds: &Keybinds, colors: Palette) -> El {
     let mut list = col()
         .w_full()
         .gap(8.0)
+        .padding(10.0)
+        .radius(RADIUS)
+        .fill(colors.background)
         .min_h(0.0)
         .shrink()
         .max_h(420.0)
@@ -181,34 +195,17 @@ pub(crate) fn shortcuts(keybinds: &Keybinds, colors: Palette) -> El {
         );
     }
 
-    let card = modal::card("shortcuts-card", colors)
-        .max_w(440.0)
+    modal::card("shortcuts-card", "shortcuts-title", SHORTCUTS_TITLE, colors)
+        .max_w(360.0)
         .min_h(0.0)
         .shrink()
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(
-                    text("Keyboard shortcuts")
-                        .font(type_::TITLE)
-                        .color(colors.text),
-                )
-                .child(
-                    modal::button("shortcuts-close", "Close", colors, false)
-                        .autofocus()
-                        .press_on_return()
-                        .on_press_tx(close_shortcuts),
-                ),
-        )
-        .child(list);
-    modal::layer("shortcuts-layer", card, colors)
+        .child(list)
         .role("dialog")
-        .label("Keyboard shortcuts")
-        .justify_end()
-        .items_end()
-        .padding(16.0)
+        .label(SHORTCUTS_TITLE)
+        .anchored_fit(SHORTCUTS_HINT, Side::Top, Align::End, 8.0)
+        .focusable(true)
+        .autofocus()
+        .no_focus_ring()
         .on_key(on_key)
         .modal_tx(true, close_shortcuts)
 }

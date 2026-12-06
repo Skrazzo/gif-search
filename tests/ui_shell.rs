@@ -200,6 +200,10 @@ fn the_grid_starts_below_the_divider_and_lines_up_with_the_search_text() {
         search.inset
     );
     assert!((first[0] - grid::INSET).abs() < 0.5);
+    let hints = element(&runtime, "footer-hints");
+    let [x, _, width, _] = rect(&runtime, "footer-shortcuts");
+    assert!((hints.rect[0] + hints.inset[0] - grid::INSET).abs() < 0.5);
+    assert!((x + width - (app::WINDOW_SIZE.0 - grid::INSET)).abs() < 0.5);
 }
 
 #[test]
