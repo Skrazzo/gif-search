@@ -60,7 +60,7 @@ macOS.
 - [x] Config file lives at `~/.config/gif-search/config.toml`.
 - [x] `api_key` setting; the `KLIPY_API_KEY` environment variable takes precedence and is never written back to the file.
 - [x] `per_page` setting, default 24, clamped to 8–50 (Klipy's API minimum and maximum).
-- [x] `grid_min_side` sets the minimum thumbnail cell side in logical pixels for all grids. It defaults to 198 and accepts a positive integer. An older `grid_columns` setting migrates to the matching thumbnail size at the default window width.
+- [x] `grid_min_side` sets the minimum thumbnail cell side in logical pixels for all grids and accepts a positive integer. When absent, startup seeds 250 logical pixels at a primary display height of 1440 logical pixels, scaled proportionally and rounded to the nearest positive integer. Display height is physical height divided by display scale. If there is no primary designation, use the first display. If no usable display height is reported, seed 198. Saved values are preserved across display changes. An older `grid_columns` setting migrates to the matching thumbnail size at the default window width.
 - [x] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected.
 - [x] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
@@ -122,7 +122,7 @@ Example file:
 ```toml
 api_key = "your-key"   # optional; KLIPY_API_KEY wins
 per_page = 24
-grid_min_side = 198
+# grid_min_side = 220    # optional override, see display-based default above
 # library_path = "~/Seafile/Pictures/gifs"   # optional; defaults to ~/.local/state/gif-search
 
 [colors]

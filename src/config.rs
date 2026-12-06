@@ -198,6 +198,14 @@ impl Config {
         path: &Path,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Config, ConfigError> {
+        Self::load_for_display(path, env, None)
+    }
+
+    pub(crate) fn load_for_display(
+        path: &Path,
+        env: &dyn Fn(&str) -> Option<String>,
+        display_height: Option<f64>,
+    ) -> Result<Config, ConfigError> {
         let (mut document, existed) = match fs::read_to_string(path) {
             Ok(text) => (parse(&text, path)?, true),
             Err(error) if error.kind() == ErrorKind::NotFound => (default_document(), false),
@@ -209,7 +217,7 @@ impl Config {
             }
         };
 
-        let changed = seed(&mut document, path)?;
+        let changed = seed(&mut document, path, display_height)?;
         let config = read_config(&document, path, env)?;
         if !existed || changed {
             write(path, &document)?;
@@ -270,11 +278,10 @@ fn default_combos_item(combos: &[&str]) -> Item {
     }
 }
 
-/// A complete config file with every default and no comments.
+/// A new config document before display-dependent settings are seeded.
 fn default_document() -> DocumentMut {
     let mut document = DocumentMut::new();
     document["per_page"] = value(DEFAULT_PER_PAGE as i64);
-    document["grid_min_side"] = value(DEFAULT_GRID_MIN_SIDE as i64);
 
     let mut colors = empty_table("\n");
     for (role, hex) in palette::DEFAULTS {
@@ -293,7 +300,11 @@ fn default_document() -> DocumentMut {
 
 /// Inserts every missing key/role/action and clamps `per_page`. Returns whether the document
 /// changed and therefore needs writing.
-fn seed(document: &mut DocumentMut, path: &Path) -> Result<bool, ConfigError> {
+fn seed(
+    document: &mut DocumentMut,
+    path: &Path,
+    display_height: Option<f64>,
+) -> Result<bool, ConfigError> {
     let mut changed = false;
 
     if !document.contains_key("grid_min_side") {
@@ -314,7 +325,12 @@ fn seed(document: &mut DocumentMut, path: &Path) -> Result<bool, ConfigError> {
                 .as_table_mut()
                 .insert_formatted(&key, Item::Value(minimum));
         } else {
-            document["grid_min_side"] = value(DEFAULT_GRID_MIN_SIDE as i64);
+            let minimum = display_height
+                .filter(|height| height.is_finite() && *height > 0.0)
+                .map_or(DEFAULT_GRID_MIN_SIDE, |height| {
+                    (height * 250.0 / 1440.0).round().max(1.0) as u32
+                });
+            document["grid_min_side"] = value(i64::from(minimum));
         }
         changed = true;
     }

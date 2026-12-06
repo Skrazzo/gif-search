@@ -606,6 +606,9 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Startup and app arguments (verified)
 
+- Rune populates `rune::displays()` before invoking app init on desktop and in headless scripts.
+  Display sizes are in physical pixels. Divide by the display scale for logical dimensions.
+
 - Rune's headless CLI flags (`--snap`, `--tree`, `--scene`, …) arrive in `std::env::args`.
   Use `rune::extra_args()` for the app's own words: it parses and strips tooling flags.
   `rune::is_headless()` answers the same question. `--version` is handled in `main` before

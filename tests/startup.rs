@@ -70,6 +70,7 @@ fn start(
 
     let state = app::start(StartOptions {
         config_path,
+        display_height: None,
         env: &env,
         requirements: &requirements,
         command,
@@ -167,6 +168,31 @@ fn a_key_from_the_environment_or_the_file_skips_the_modal() {
 }
 
 #[test]
+fn startup_seeds_the_thumbnail_minimum_from_display_height() {
+    let requirements = requirement_env(OK_TOOLS);
+    for (height, expected) in [(1080.0, 188), (1440.0, 250), (2160.0, 375)] {
+        let (dir, path) = missing_config();
+        let start = |display_height| {
+            app::start(StartOptions {
+                config_path: &path,
+                display_height: Some(display_height),
+                env: &|_| None,
+                requirements: &requirements,
+                command: Command::Home,
+                source: None,
+                library: Some(Library::open(dir.path().join("library")).unwrap()),
+                clipboard: None,
+                runner: None,
+                copy_once_dir: None,
+                clock: None,
+            })
+        };
+        assert_eq!(start(height).config.grid_min_side, expected);
+        assert_eq!(start(720.0).config.grid_min_side, expected);
+    }
+}
+
+#[test]
 fn start_wires_the_injected_clipboard_runner_clock_and_copy_once_dir() {
     let (dir, path) = with_config("api_key = \"test-key\"\n");
     let requirements = requirement_env(OK_TOOLS);
@@ -179,6 +205,7 @@ fn start_wires_the_injected_clipboard_runner_clock_and_copy_once_dir() {
 
     let state = app::start(StartOptions {
         config_path: &path,
+        display_height: None,
         env: &env,
         requirements: &requirements,
         command: Command::Home,
@@ -237,6 +264,7 @@ fn saving_the_key_finishes_the_rest_of_first_run_startup() {
 
     let state = app::start(StartOptions {
         config_path: &path,
+        display_height: None,
         env: &env,
         requirements: &requirements,
         command: Command::Home,

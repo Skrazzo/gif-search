@@ -560,6 +560,9 @@ One integration test file per area, named after the area (`tests/config.rs`,
 
 ## Startup tests (`tests/startup.rs`)
 
+- Inject logical display height through `StartOptions::display_height`; use `None` to exercise the
+  fallback without reading the host display.
+
 - `app::start(StartOptions { config_path, env, requirements, command, source })` is pure and
   fully injected: a temp config path, an env closure, a fake `requirements::Env`, and an
   `Rc<FakeSource>` whose `RefCell<Vec<…>>` records every call.

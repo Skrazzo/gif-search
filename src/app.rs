@@ -242,6 +242,7 @@ pub fn setup(state: &mut AppState, waker: rune::Waker) {
 /// Everything startup needs, injected so tests never touch the real system.
 pub struct StartOptions<'a> {
     pub config_path: &'a Path,
+    pub display_height: Option<f64>,
     pub env: &'a dyn Fn(&str) -> Option<String>,
     pub requirements: &'a requirements::Env,
     pub command: Command,
@@ -285,7 +286,7 @@ pub fn start(options: StartOptions<'_>) -> AppState {
         ..AppState::default()
     };
 
-    match Config::load_with_env(options.config_path, options.env) {
+    match Config::load_for_display(options.config_path, options.env, options.display_height) {
         Ok(config) => state.config = config,
         Err(error) => {
             state.mode = Mode::ErrorModal;
@@ -417,9 +418,16 @@ pub fn boot(command: Command) -> AppState {
     let config_path = config::default_path();
     let env = |name: &str| std::env::var(name).ok();
     let requirements = requirements::Env::detect();
+    let displays = rune::displays();
+    let display_height = displays
+        .iter()
+        .find(|display| display.primary)
+        .or_else(|| displays.first())
+        .map(|display| f64::from(display.size.1) / display.scale);
 
     start(StartOptions {
         config_path: &config_path,
+        display_height,
         env: &env,
         requirements: &requirements,
         command,

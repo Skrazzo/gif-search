@@ -67,6 +67,7 @@ pub fn start(
 
     app::start(StartOptions {
         config_path: &config,
+        display_height: None,
         env: &env,
         requirements: &requirements,
         command: gif_search::cli::Command::Home,
