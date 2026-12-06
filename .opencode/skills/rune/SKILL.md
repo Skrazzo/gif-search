@@ -36,18 +36,18 @@ Copy the pin below into the workspace root. Cargo does **not** inherit
 
 ```toml
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
 
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "4f424e38e18186fb539e100a31f001b69381b5f1" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "d28e096a72bceefade9ecea78a804d728832c6d2" }
 ```
 
 Keep `winit`/`sctk-adwaita` and `accesskit_atspi_common`/`accesskit_unix` patched together.
@@ -113,6 +113,15 @@ Key rules:
   test's `Runtime::new` use it, never a repeated `(1056.0, 720.0)` literal.
 - If you need a GPL-free set of ready-made controls, add `rune-kit` (buttons, inputs,
   markdown, virtual lists). Its `Kit`/`Button` components are themable.
+
+### macOS window chrome (verified, phase 4)
+
+`AppSpec` cannot set `Chrome` or `Titlebar`; build the app with `App` instead:
+`App::new(spec).titlebar(Titlebar::new(28.0).controls(false)).run()` hides the traffic lights
+while keeping the full-size content view. That mode makes the window drag-regions-only, so mark
+an existing band such as the header row `.window_drag()` — hit targets inside it keep their
+presses, and no extra spacer above the header is needed. A stock titled window instead is
+`App::new(spec).chrome(Chrome { full_size_content: false, ..Chrome::DEFAULT }).run()`.
 
 ## Layout
 
@@ -241,10 +250,11 @@ assert_eq!(rt.state.query, "cats");
 (layout rects), and `accessibility_action` cover interaction tests. `cargo test` runs
 without a window. Headless runs skip `on_ready` unless `--realtime` is passed.
 
-## Verified in this repo (rev 4f424e38, phase 3)
+## Verified in this repo (rev d28e096a, phase 3)
 
 The dependency block at the top of this file compiles as written at that rev (2026-12).
-`cargo build` links winit/wayland/xkbcommon fine on Arch.
+`cargo build` links winit/wayland/xkbcommon fine on Arch, and `just install` builds and
+writes the app bundle on macOS.
 
 `AppSpec` (from `rune::tooling`, re-exported as `rune::AppSpec`):
 

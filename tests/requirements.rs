@@ -1,6 +1,6 @@
 //! Startup requirements over an injected environment.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gif_search::requirements::{Env, Os, Session, check};
 
@@ -90,6 +90,61 @@ fn macos_needs_no_clipboard_tool() {
     let environment = env(Os::MacOs, Session::X11, &[("magick", true)]);
 
     assert!(check(&environment).is_ok());
+}
+
+#[test]
+fn macos_finds_magick_in_standard_package_manager_directories_off_path() {
+    for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+        let environment = Env {
+            os: Os::MacOs,
+            session: Session::X11,
+            path: vec![PathBuf::from("/usr/bin")],
+            is_executable: Box::new(move |path| {
+                path == Path::new(directory).join("magick").as_path()
+            }),
+        };
+
+        assert!(
+            check(&environment).is_ok(),
+            "magick in {directory} should satisfy the requirement"
+        );
+    }
+}
+
+#[test]
+fn find_returns_the_first_executable_and_only_uses_macos_directories_on_macos() {
+    let mac = Env {
+        os: Os::MacOs,
+        session: Session::X11,
+        path: vec![PathBuf::from("/usr/bin")],
+        is_executable: Box::new(|path| path == Path::new("/opt/homebrew/bin/magick")),
+    };
+    assert_eq!(
+        mac.find("magick"),
+        Some(PathBuf::from("/opt/homebrew/bin/magick"))
+    );
+
+    let ordered = Env {
+        os: Os::MacOs,
+        session: Session::X11,
+        path: vec![
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+        ],
+        is_executable: Box::new(|path| path.ends_with("magick")),
+    };
+    assert_eq!(
+        ordered.find("magick"),
+        Some(PathBuf::from("/usr/bin/magick"))
+    );
+
+    let linux = Env {
+        os: Os::Linux,
+        session: Session::X11,
+        path: vec![PathBuf::from("/usr/bin")],
+        is_executable: Box::new(|path| path == Path::new("/opt/homebrew/bin/magick")),
+    };
+    assert_eq!(linux.find("magick"), None);
 }
 
 #[test]

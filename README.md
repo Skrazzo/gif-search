@@ -5,7 +5,9 @@ A keyboard-driven desktop app for finding GIFs and copying them. Search is provi
 
 ## Requirements
 
-- **ImageMagick** — the `magick` command must be on `PATH`.
+- **ImageMagick** — the `magick` command must be on `PATH`. On macOS the app also checks
+  `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`, so the installed bundle finds and
+  runs it when launched from Finder.
 - **A clipboard tool**:
   - Wayland: `wl-copy` (package `wl-clipboard`);
   - X11: `xclip` or `xsel`;

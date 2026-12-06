@@ -218,6 +218,55 @@ fn submitting_the_key_writes_it_and_leaves_the_modal_without_a_request() {
     );
     assert!(fake.calls.borrow().is_empty(), "no HTTP during key entry");
     assert!(runtime.find("search").is_some(), "home screen is up");
+    let injected: Rc<dyn GifSource> = fake.clone();
+    assert!(
+        Rc::ptr_eq(&injected, &runtime.state.source),
+        "saving a key must not replace the injected source"
+    );
+    assert!(runtime.state.source_injected);
+    assert!(runtime.state.source_ready);
+}
+
+#[test]
+fn saving_the_key_finishes_the_rest_of_first_run_startup() {
+    let (dir, path) = missing_config();
+    let requirements = requirement_env(OK_TOOLS);
+    let home = dir.path().to_string_lossy().into_owned();
+    let env = move |name: &str| (name == "HOME").then(|| home.clone());
+    let library = Library::open(dir.path().join("library")).unwrap();
+
+    let state = app::start(StartOptions {
+        config_path: &path,
+        env: &env,
+        requirements: &requirements,
+        command: Command::Home,
+        source: None,
+        library: Some(library),
+        clipboard: None,
+        runner: None,
+        copy_once_dir: None,
+        clock: None,
+    });
+    assert_eq!(state.mode, Mode::ApiKeyModal);
+    assert!(
+        state.library.is_some(),
+        "the library is ready before the key modal"
+    );
+
+    let mut runtime = render(state);
+    type_text(&mut runtime, "new-key");
+    press_enter(&mut runtime);
+
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(
+        runtime.state.library.is_some(),
+        "saving the first key must finish startup"
+    );
+    assert!(!runtime.state.source_injected);
+    assert!(
+        runtime.state.source_ready,
+        "the saved key installs the HTTP source"
+    );
 }
 
 #[test]

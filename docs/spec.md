@@ -41,13 +41,13 @@ macOS.
 - [ ] When neither `KLIPY_API_KEY` nor the config file provides a key, show a modal before the home screen.
 - [ ] The modal explains that a free Klipy key is needed and links to `https://partner.klipy.com/api-keys`; the link opens the user's browser.
 - [ ] It contains a single-line input and an OK button; Enter in the input also submits.
-- [ ] Submitting writes `api_key` to the config file and continues startup without a network validation call.
+- [ ] Submitting writes `api_key` to the config file and continues startup without a network validation call. The library is already open and the real Klipy source is installed, so a pending query searches immediately and a first-run copy uses the library.
 - [ ] The modal cannot be dismissed with Escape; quitting the app is still possible.
 - [ ] If a key is already available (env var or config), the modal is skipped.
 
 ### Startup requirements
 
-- [ ] ImageMagick (`magick` on `PATH`) is a hard requirement; copy compression and import compression depend on it.
+- [ ] ImageMagick is a hard requirement; copy compression and import compression depend on it. The app finds `magick` on `PATH`, and on macOS also in `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`, because a Finder-launched bundle does not inherit the shell's `PATH`. The same lookup is used when spawning `magick`, so detection and execution cannot disagree.
 - [ ] A clipboard tool is a hard requirement and is checked at startup, not at first copy:
   - Wayland: `wl-copy`;
   - X11: `xclip` or `xsel`;
@@ -168,7 +168,7 @@ quit = "esc"
 
 ## Window, layout, and theme
 
-- [ ] Single window titled `gif-search`, default size 1056×720.
+- [ ] Single window titled `gif-search`, default size 1056×720. On macOS the native titlebar controls are hidden, with no extra gap above the header; the header itself is the window's drag handle.
 - [ ] Layout: header on top, results grid in the middle, footer pinned to the bottom.
 - [ ] The header is one row: the search box, with a back button to its left in search mode and on the import screen (which shows the title `Import files` in place of the search box). The search box has no fill and no border; a 1 px divider in the `border` colour spans the window under the header.
 - [ ] The back arrow sits on the same text line as the search text or title beside it (shared baseline).

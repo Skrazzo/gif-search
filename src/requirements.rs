@@ -30,6 +30,26 @@ pub struct MissingTool {
 }
 
 impl Env {
+    /// The first executable `tool` on `PATH`, then (on macOS) the package-manager directories.
+    /// Absolute or slash-containing paths are checked directly.
+    pub fn find(&self, tool: &str) -> Option<PathBuf> {
+        let direct = Path::new(tool);
+        if direct.is_absolute() || tool.contains('/') {
+            return (self.is_executable)(direct).then(|| direct.to_path_buf());
+        }
+        let extra = if self.os == Os::MacOs {
+            MACOS_TOOL_DIRS
+        } else {
+            &[]
+        };
+        self.path
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(extra.iter().map(|directory| Path::new(*directory)))
+            .map(|directory| directory.join(tool))
+            .find(|candidate| (self.is_executable)(candidate))
+    }
+
     /// Reads the real process environment.
     pub fn detect() -> Self {
         let os = if cfg!(target_os = "macos") {
@@ -98,10 +118,17 @@ pub fn check(env: &Env) -> Result<(), Vec<MissingTool>> {
     }
 }
 
+/// Package-manager bin directories a Finder-launched macOS app does not inherit in `PATH`.
+const MACOS_TOOL_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+
+/// Resolves `tool` against the real process environment. The same lookup backs the startup
+/// check and `SystemRunner`, so detection and execution cannot disagree.
+pub fn find_tool(tool: &str) -> Option<PathBuf> {
+    Env::detect().find(tool)
+}
+
 fn has(env: &Env, tool: &str) -> bool {
-    env.path
-        .iter()
-        .any(|directory| (env.is_executable)(&directory.join(tool)))
+    env.find(tool).is_some()
 }
 
 #[cfg(unix)]

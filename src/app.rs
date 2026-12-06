@@ -103,6 +103,10 @@ pub struct AppState {
     pub grid_width: f32,
     pub generation: u64,
     pub source: Rc<dyn GifSource>,
+    /// Whether `source` was injected by a test; saving a key must not replace it.
+    pub source_injected: bool,
+    /// Whether `source` can perform searches (an injected source or a configured HTTP source).
+    pub source_ready: bool,
     pub modal: Option<Modal>,
     /// The command to run once a blocking modal is resolved.
     pub pending: Option<Command>,
@@ -177,6 +181,8 @@ impl Default for AppState {
             grid_width: WINDOW_SIZE.0,
             generation: 0,
             source: Rc::new(EmptySource),
+            source_injected: false,
+            source_ready: false,
             modal: None,
             pending: None,
             search_query: String::new(),
@@ -242,7 +248,8 @@ pub struct StartOptions<'a> {
     pub clock: Option<Rc<dyn Fn() -> u64>>,
 }
 
-/// Runs the startup order exactly: config load/seed → requirements → API key → home/search.
+/// Runs the startup order exactly: config load/seed → requirements → library → API key →
+/// home/search.
 pub fn start(options: StartOptions<'_>) -> AppState {
     let injected_source = options.source.is_some();
     let runner = options
@@ -266,6 +273,8 @@ pub fn start(options: StartOptions<'_>) -> AppState {
             .copy_once_dir
             .unwrap_or_else(|| std::env::temp_dir().join("gif-search")),
         clock: options.clock.unwrap_or_else(|| Rc::new(now_millis)),
+        source_injected: injected_source,
+        source_ready: injected_source,
         ..AppState::default()
     };
 
@@ -287,17 +296,6 @@ pub fn start(options: StartOptions<'_>) -> AppState {
         state.mode = Mode::ErrorModal;
         state.modal = Some(Modal::new("Missing requirements", message).with_primary("Quit"));
         return state;
-    }
-
-    if state.config.api_key.is_none() {
-        state.mode = Mode::ApiKeyModal;
-        state.pending = Some(options.command);
-        state.modal = Some(api_key_modal());
-        return state;
-    }
-
-    if !injected_source && let Some(key) = state.config.api_key.clone() {
-        state.source = Rc::new(HttpSource::new(key));
     }
 
     let mut library = match options.library {
@@ -334,6 +332,19 @@ pub fn start(options: StartOptions<'_>) -> AppState {
     state.items = home_items(&library);
     state.library = Some(library);
     advance_optimise(&mut state);
+
+    if state.config.api_key.is_none() {
+        state.mode = Mode::ApiKeyModal;
+        state.pending = Some(options.command);
+        state.modal = Some(api_key_modal());
+        return state;
+    }
+
+    if !injected_source && let Some(key) = state.config.api_key.clone() {
+        state.source = Rc::new(HttpSource::new(key));
+    }
+    state.source_ready = true;
+
     proceed(&mut state, options.command);
     state
 }
@@ -1379,6 +1390,10 @@ fn save_api_key(state: &mut AppState, raw: &str) {
     }
     state.config.api_key = Some(key.to_string());
     state.modal = None;
+    if !state.source_injected {
+        state.source = Rc::new(HttpSource::new(key.to_string()));
+    }
+    state.source_ready = true;
     let command = state.pending.take().unwrap_or(Command::Home);
     proceed(state, command);
 }
@@ -1392,9 +1407,10 @@ fn modal_handlers() -> modal::Handlers<AppState> {
 
 pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
     let colors = state.config.colors;
+    let scale = cx.env().scale;
     match state.mode {
-        Mode::Home | Mode::Search => home_shell(state, colors, cx.env().scale),
-        Mode::Import => import_shell(state, colors, cx.env().scale),
+        Mode::Home | Mode::Search => home_shell(state, colors, scale),
+        Mode::Import => import_shell(state, colors, scale),
         Mode::ApiKeyModal | Mode::ErrorModal => {
             let modal_layer = match &state.modal {
                 Some(modal) => modal::view(modal, colors, modal_handlers()),
@@ -1447,7 +1463,9 @@ fn header(colors: crate::theme::Palette, back: bool, content: El) -> El {
         .px(grid::INSET)
         .py(8.0)
         .gap(8.0)
-        .center_y();
+        .center_y()
+        // The header is the drag handle now that macOS hides the titlebar controls.
+        .window_drag();
     if back {
         row = row.child(back_button(colors));
     }

@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -99,7 +99,10 @@ impl CommandRunner for SystemRunner {
             message: error.to_string(),
         })?;
 
-        let mut child = match Command::new(program)
+        // Resolve like the startup check: a Finder-launched app's PATH omits Homebrew/MacPorts.
+        let resolved = crate::requirements::find_tool(program);
+        let executable = resolved.as_deref().unwrap_or_else(|| Path::new(program));
+        let mut child = match Command::new(executable)
             .args(args)
             .stdin(if stdin.is_empty() {
                 Stdio::null()

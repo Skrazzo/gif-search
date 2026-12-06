@@ -243,6 +243,28 @@ fn the_grid_starts_below_the_divider_and_lines_up_with_the_search_text() {
 }
 
 #[test]
+fn the_macos_titlebar_adds_no_gap_above_the_search() {
+    let mut runtime = Runtime::new(
+        state_with(vec![item("a", "A")]),
+        view,
+        app::WINDOW_SIZE,
+        Env::new(true, 2.0),
+    );
+    runtime.set_chrome_insets(rune::ChromeInsets::default().with_top(28.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.frame(0.0);
+    runtime.frame(0.0);
+
+    assert!(runtime.find("titlebar-drag").is_none());
+    assert_eq!(
+        rect(&runtime, "search")[1],
+        8.0,
+        "the search keeps the header's original 8 pt top padding"
+    );
+}
+
+#[test]
 fn the_search_box_has_no_fill_or_border_and_a_divider_spans_the_window() {
     let runtime = runtime(state_with(vec![]));
     let search = element(&runtime, "search");
