@@ -7,7 +7,9 @@ use std::rc::Rc;
 use common::{QuerySource, click, element, footer_text, key_event, rect};
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::config::DEFAULT_GRID_MIN_SIDE;
-use gif_search::keybinds::{Action, Combo, ComboKey, Keybinds};
+use gif_search::keybinds::{
+    Action, Combo, ComboKey, Keybinds, SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT,
+};
 use gif_search::klipy::{GifResult, GifSource};
 use gif_search::ui::{footer, grid, media};
 use rune::{Cursor, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
@@ -200,6 +202,11 @@ fn the_grid_starts_below_the_divider_and_lines_up_with_the_search_text() {
         search.inset
     );
     assert!((first[0] - grid::INSET).abs() < 0.5);
+    let [border_x, _, border_width, border_height] = rect(&runtime, "footer-border");
+    assert_eq!(
+        [border_x, border_width, border_height],
+        [0.0, app::WINDOW_SIZE.0, 1.0]
+    );
     let hints = element(&runtime, "footer-hints");
     let [x, _, width, _] = rect(&runtime, "footer-shortcuts");
     assert!((hints.rect[0] + hints.inset[0] - grid::INSET).abs() < 0.5);
@@ -541,21 +548,43 @@ fn the_shortcuts_panel_lists_every_rebound_action() {
     let mut keybinds = Keybinds::default();
     let mut expected = Vec::new();
     for (index, action) in Action::ALL.into_iter().enumerate() {
-        let combo = Combo::parse(&format!("alt+{}", (b'a' + index as u8) as char)).unwrap();
-        expected.push(combo.render());
-        keybinds.set(action, vec![combo]);
+        let letter = (b'a' + index as u8) as char;
+        let combos = [
+            Combo::parse(&format!("alt+{letter}")).unwrap(),
+            Combo::parse(&format!("ctrl+alt+{letter}")).unwrap(),
+        ];
+        let label = match action {
+            Action::Quit => "quit / back".to_owned(),
+            Action::Delete => "delete / remove".to_owned(),
+            _ => action.name().replace('_', " "),
+        };
+        expected.push((
+            label,
+            format!("{} / {}", combos[0].render(), combos[1].render()),
+        ));
+        keybinds.set(action, combos.to_vec());
     }
+    expected.extend([
+        ("settings".to_owned(), SETTINGS_SHORTCUT.render()),
+        ("shortcuts".to_owned(), SHORTCUTS_SHORTCUT.render()),
+    ]);
 
     let mut state = state_with(vec![item("a", "Cat")]);
     state.config.keybinds = keybinds.clone();
     let mut home = runtime(state);
     click(&mut home, "footer-shortcuts");
     let panel = home.elements();
-    for combo in &expected {
-        assert!(
-            panel.iter().any(|el| el.text.as_ref() == Some(combo)),
-            "{combo} follows the config"
-        );
+    for (label, keys) in &expected {
+        let labels: Vec<_> = panel
+            .iter()
+            .filter(|el| el.text.as_ref() == Some(label))
+            .collect();
+        assert_eq!(labels.len(), 1, "one row labeled {label}");
+        let siblings: Vec<_> = panel
+            .iter()
+            .filter(|el| el.parent == labels[0].parent && el.text.as_ref() == Some(keys))
+            .collect();
+        assert_eq!(siblings.len(), 1, "{label} shows {keys}");
     }
 
     let mut state = state_with(vec![]);

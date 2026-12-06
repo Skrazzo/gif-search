@@ -619,8 +619,9 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 
 ## Modals (verified)
 
-- Anchor the shortcut card above its footer hint with `anchored_fit`. The shortcut card itself
-  traps focus and handles light dismissal, so the footer stays undimmed. Keep the list scrollable.
+- Anchor the shortcut card above its footer hint with `anchored_fit` and mount it without
+  `ui::modal::layer` so it has no backdrop. Put `modal_tx` on the card for focus trapping and
+  dismissal. Keep the list scrollable.
 
 - Use the shared `ui::modal` card, layer, fields, and buttons for multi-field forms. Keep each field's
   `TextEdit` in the draft and bind it with `.on_edit`.

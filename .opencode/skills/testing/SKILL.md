@@ -187,9 +187,10 @@ One integration test file per area, named after the area (`tests/config.rs`,
   by its bracketed rendered form `format!("[{}]", combo.render())`; that is unique per action
   because duplicate bindings are a config error. On a rebound key, assert the new bracket is
   present and the default one is absent.
-- Check the footer for frequent actions. Use the Shortcuts panel to assert that every rebound action
-  and every alternate combo appears. The base `footer-hints` colour stays muted, and a snapshot
-  shows the accent spans.
+- Check the footer for frequent actions. In the Shortcuts panel, compare the label and rendered
+  bindings as siblings in each row, including the fixed shortcuts. To test a short viewport,
+  assert the last row starts clipped and scroll it into view. The base `footer-hints` colour stays
+  muted, and a snapshot shows the accent spans.
 
 ## Library path tests (`tests/library_paths.rs`)
 

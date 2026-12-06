@@ -133,6 +133,19 @@ fn text_colour(rt: &Runtime<AppState>, label: &str) -> Option<rune::Color> {
         .and_then(|element| element.text_color)
 }
 
+fn assert_modal_divider_uses_border(rt: &Runtime<AppState>, title: &str) {
+    let title = element(rt, title);
+    let [_, title_y, _, title_height] = title.rect;
+    let divider = rt
+        .elements()
+        .into_iter()
+        .find(|el| {
+            el.parent == title.parent && el.rect[1] >= title_y + title_height && el.rect[3] == 1.0
+        })
+        .expect("divider below the modal title");
+    assert_eq!(divider.fill, rt.state.config.colors.border);
+}
+
 #[test]
 fn the_home_screen_paints_roles_from_the_config() {
     let colors = sentinel_palette();
@@ -236,6 +249,7 @@ fn the_modal_paints_roles_from_the_config() {
     assert_eq!(card.fill, colors.surface);
     assert_eq!(card.border_color, Some(colors.border));
     assert_eq!(element(&rt, "modal-title").text_color, Some(colors.text));
+    assert_modal_divider_uses_border(&rt, "modal-title");
     assert_eq!(element(&rt, "modal-input").fill, colors.background);
     assert_eq!(element(&rt, "modal-primary").fill, colors.accent);
     assert_eq!(
@@ -248,6 +262,24 @@ fn the_modal_paints_roles_from_the_config() {
         Some(colors.background),
         "the primary button's label contrasts the accent"
     );
+}
+
+#[test]
+fn settings_and_shortcuts_use_the_configured_modal_divider() {
+    use gif_search::keybinds::{SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT};
+
+    let colors = sentinel_palette();
+    for (shortcut, title) in [
+        (SETTINGS_SHORTCUT, "settings-title"),
+        (SHORTCUTS_SHORTCUT, "shortcuts-title"),
+    ] {
+        let mut state = AppState::default();
+        state.config.colors = colors;
+        let mut rt = common::render(state);
+        rt.key(common::key_event(&shortcut));
+        common::advance(&mut rt, 4);
+        assert_modal_divider_uses_border(&rt, title);
+    }
 }
 
 #[test]

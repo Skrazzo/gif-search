@@ -113,7 +113,7 @@ pub(super) fn card(key: &'static str, title_key: &'static str, title: &str, colo
                         .font(type_::TITLE)
                         .color(colors.text),
                 )
-                .child(el().w_full().h(1.0).fill(colors.muted)),
+                .child(el().w_full().h(1.0).fill(colors.border)),
         )
 }
 

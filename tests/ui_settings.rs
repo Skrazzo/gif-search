@@ -2,6 +2,7 @@ mod common;
 
 use gif_search::app::AppState;
 use gif_search::config::Config;
+use gif_search::keybinds::SHORTCUTS_SHORTCUT;
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 fn open(runtime: &mut Runtime<AppState>) {
@@ -97,21 +98,38 @@ fn invalid_folder_keeps_the_draft_open_and_cancel_discards_it() {
 }
 
 #[test]
-fn shortcuts_opens_above_its_hint_and_shows_all_alternate_bindings() {
-    use gif_search::keybinds::{Action, Combo};
-    let mut state = AppState::default();
-    let combos = [
-        Combo::parse("alt+x").unwrap(),
-        Combo::parse("alt+y").unwrap(),
-    ];
-    let copy_once = combos
-        .iter()
-        .map(Combo::render)
-        .collect::<Vec<_>>()
-        .join(" / ");
-    state.config.keybinds.set(Action::CopyOnce, combos.to_vec());
-    let mut runtime = common::render(state);
-    assert!(!common::footer_text(&runtime).contains("copy once"));
+fn shift_enter_saves_the_single_line_thumbnail_size() {
+    let (_dir, path) = common::config_file("");
+    let mut runtime = common::render(AppState {
+        config_path: path.clone(),
+        ..AppState::default()
+    });
+    open(&mut runtime);
+    runtime.key(KeyEvent {
+        key: Key::Text("175".into()),
+        mods: Mods::default(),
+    });
+    common::advance(&mut runtime, 2);
+    runtime.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    common::advance(&mut runtime, 4);
+    assert!(runtime.find("settings-card").is_none());
+    assert_eq!(
+        Config::load_with_env(&path, &common::no_env)
+            .unwrap()
+            .grid_min_side,
+        175
+    );
+}
+
+#[test]
+fn shortcuts_opens_above_its_undimmed_hint_and_dismisses() {
+    let mut runtime = common::render(AppState::default());
     common::click(&mut runtime, "search");
     let keys = KeyEvent {
         key: Key::Command('/'),
@@ -129,12 +147,14 @@ fn shortcuts_opens_above_its_hint_and_shows_all_alternate_bindings() {
     assert!((x + width - hint_x - hint_width).abs() < 0.5);
     assert!(y + height < hint_y);
     assert!(runtime.find("modal-backdrop").is_none());
-    assert!(
-        runtime
-            .elements()
-            .iter()
-            .any(|el| el.text.as_deref() == Some(copy_once.as_str()))
-    );
+    let hint = format!("[{}] shortcuts", SHORTCUTS_SHORTCUT.render());
+    let hint = runtime
+        .elements()
+        .into_iter()
+        .find(|el| el.text.as_deref() == Some(hint.as_str()))
+        .expect("footer shortcut text");
+    assert_eq!((hint.opacity, hint.layer_opacity), (1.0, 1.0));
+    assert_eq!(hint.text_color, Some(runtime.state.config.colors.muted));
 
     runtime.key(keys);
     common::advance(&mut runtime, 4);
@@ -155,4 +175,28 @@ fn shortcuts_opens_above_its_hint_and_shows_all_alternate_bindings() {
     common::advance(&mut runtime, 4);
     assert!(runtime.find("shortcuts-card").is_none());
     assert!(!runtime.state.quit_requested);
+}
+
+#[test]
+fn shortcuts_fits_above_the_footer_and_scrolls_in_a_short_window() {
+    let mut runtime = common::render(AppState::default());
+    runtime.set_viewport((420.0, 270.0), 2.0);
+    common::advance(&mut runtime, 60);
+    runtime.key(common::key_event(&SHORTCUTS_SHORTCUT));
+    common::advance(&mut runtime, 60);
+    let [x, y, width, height] = common::rect(&runtime, "shortcuts-card");
+    let [_, hint_y, _, _] = common::rect(&runtime, "footer-shortcuts");
+    assert!(y > 0.0 && y + height < hint_y);
+    let last_row = |runtime: &Runtime<AppState>| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|el| el.text.as_deref() == Some("shortcuts"))
+            .expect("last shortcut label")
+    };
+    assert_eq!(last_row(&runtime).visible[3], 0.0);
+    runtime.wheel(x + width / 2.0, y + height / 2.0, -650.0);
+    common::advance(&mut runtime, 40);
+    let last = last_row(&runtime);
+    assert_eq!(last.visible[3], last.rect[3]);
 }

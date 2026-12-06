@@ -187,6 +187,7 @@ quit = "esc"
 - [x] The footer has a full-width 1 px top border using the `border` colour. Its contents use the same horizontal inset as the search box and grid. It shows the first binding for movement, copy, search and quit or back where they apply, plus remove on the import screen and Settings. Keys appear in brackets in the `accent` colour, with descriptions in `muted`. The hints wrap as needed.
 - [x] The footer doubles as the status line: transient messages replace its content temporarily, then the hints return.
 - [x] All colours come from the config (see Configuration).
+- [x] The divider under a dialog title uses the configured `border` colour.
 
 ## Home screen (library)
 
