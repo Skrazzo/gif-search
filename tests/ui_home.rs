@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gif_search::app::{self, AppState, StartOptions, view};
 use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifSource, KlipyError, Page};
-use gif_search::library::Library;
+use gif_search::library::{Kind, Library, Source};
 use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
 use gif_search::ui::{grid, media};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
@@ -177,6 +177,43 @@ fn a_library_cell_shows_the_size_of_its_file_on_disk() {
         size,
         Some(grid::file_size(fs::metadata(&path).unwrap().len()))
     );
+}
+
+#[test]
+fn a_gif_that_could_not_be_compressed_shows_its_size_in_accent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path().join("library")).unwrap();
+    for (id, compression_failed) in [("failed", true), ("fine", false)] {
+        library
+            .add_bytes(
+                id,
+                id,
+                Kind::Gif,
+                1,
+                1,
+                Source::Remote,
+                1,
+                compression_failed,
+                b"gif",
+            )
+            .unwrap();
+    }
+
+    let (state, _fake) = start(dir.path());
+    let colors = state.config.colors;
+    assert_ne!(colors.accent, colors.muted, "the two roles must differ");
+    let runtime = render(state);
+
+    let size_colour = |key: &str| {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} exists"))
+            .text_color
+    };
+    assert_eq!(size_colour("size-cell-failed-gif"), Some(colors.accent));
+    assert_eq!(size_colour("size-cell-fine-gif"), Some(colors.muted));
 }
 
 #[test]

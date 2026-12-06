@@ -258,6 +258,7 @@ fn a_manifest_entry_whose_file_vanished_is_dropped() {
             10,
             library::Source::Import,
             1,
+            false,
             b"bytes",
         )
         .unwrap();
@@ -423,6 +424,7 @@ fn add_entry(dir: &Path, id: &str) {
             0,
             library::Source::Import,
             1,
+            false,
             &fs::read(fixture("square.gif")).unwrap(),
         )
         .unwrap();
@@ -457,6 +459,7 @@ fn a_large_gif_copied_in_is_compressed_in_place_under_the_same_name() {
         manifest_rows(dir.path()),
         [row("big", "big.gif", Kind::Gif)]
     );
+    assert!(!library_in(dir.path()).entries()[0].compression_failed);
     assert_eq!(runtime.state.items[0].id, "big");
 }
 
@@ -550,6 +553,12 @@ fn small_gifs_and_webps_are_registered_without_any_rewrite() {
             row("still", "still.webp", Kind::Webp)
         ]
     );
+    assert!(
+        library_in(dir.path())
+            .entries()
+            .iter()
+            .all(|entry| !entry.compression_failed)
+    );
 }
 
 #[test]
@@ -576,6 +585,7 @@ fn a_failed_compression_keeps_the_original_bytes_and_registers_the_file() {
         manifest_rows(dir.path()),
         [row("big", "big.gif", Kind::Gif)]
     );
+    assert!(library_in(dir.path()).entries()[0].compression_failed);
 }
 
 #[test]
@@ -1029,6 +1039,7 @@ fn a_copied_in_file_never_duplicates_an_existing_id() {
             0,
             library::Source::Import,
             1,
+            false,
             &fs::read(fixture("square.gif")).unwrap(),
         )
         .unwrap();

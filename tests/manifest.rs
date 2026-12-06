@@ -20,6 +20,7 @@ fn entry(id: &str, file: &str, kind: Kind, added_at: u64) -> Entry {
         height: 90,
         source: Source::Remote,
         added_at,
+        compression_failed: false,
     }
 }
 
@@ -62,12 +63,32 @@ fn save_and_load_preserve_every_field_of_every_entry() {
     manifest.entries.push(Entry {
         title: "Imported picture".to_string(),
         source: Source::Import,
+        compression_failed: true,
         ..entry("two", "two.webp", Kind::Webp, 22)
     });
 
     manifest.save(&manifest_path(dir.path())).unwrap();
     let reloaded = Manifest::load(&manifest_path(dir.path())).unwrap();
 
+    assert_eq!(reloaded, manifest);
+}
+
+#[test]
+fn a_manifest_without_compression_failed_loads_it_as_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = manifest_path(dir.path());
+    let mut manifest = Manifest::new();
+    manifest.entries.push(entry("old", "old.gif", Kind::Gif, 1));
+    manifest.save(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("compression_failed"),
+        "an unflagged entry is written without the key, like an older manifest: {text}"
+    );
+
+    let reloaded = Manifest::load(&path).unwrap();
+
+    assert!(!reloaded.entries[0].compression_failed);
     assert_eq!(reloaded, manifest);
 }
 
@@ -149,7 +170,17 @@ fn ids_that_would_escape_the_directory_are_flattened_inside_it() {
 
     for (id, kind) in [("../x", Kind::Gif), ("a/b", Kind::Webp), ("..", Kind::Gif)] {
         let entry = library
-            .add_bytes(id, "Title", kind, 10, 20, Source::Remote, 1, b"bytes")
+            .add_bytes(
+                id,
+                "Title",
+                kind,
+                10,
+                20,
+                Source::Remote,
+                1,
+                false,
+                b"bytes",
+            )
             .unwrap();
         let path = library.path_for(&entry);
         assert_eq!(path.parent(), Some(dir.path()), "{id} escaped: {path:?}");
@@ -164,7 +195,17 @@ fn imported_basenames_keep_spaces_and_punctuation() {
     let id = "My cat (best!)";
 
     let entry = library
-        .add_bytes(id, "My cat", Kind::Gif, 10, 20, Source::Import, 1, b"bytes")
+        .add_bytes(
+            id,
+            "My cat",
+            Kind::Gif,
+            10,
+            20,
+            Source::Import,
+            1,
+            false,
+            b"bytes",
+        )
         .unwrap();
 
     let file = library.path_for(&entry);
@@ -188,6 +229,7 @@ fn a_filename_collision_gets_a_numeric_suffix_and_overwrites_nothing() {
             20,
             Source::Remote,
             1,
+            false,
             b"first",
         )
         .unwrap();
@@ -200,6 +242,7 @@ fn a_filename_collision_gets_a_numeric_suffix_and_overwrites_nothing() {
             20,
             Source::Remote,
             2,
+            false,
             b"second",
         )
         .unwrap();
@@ -218,7 +261,17 @@ fn a_file_copied_in_by_hand_is_not_overwritten() {
     let mut library = Library::open(dir.path()).unwrap();
 
     let entry = library
-        .add_bytes("cat", "Cat", Kind::Gif, 10, 20, Source::Remote, 1, b"new")
+        .add_bytes(
+            "cat",
+            "Cat",
+            Kind::Gif,
+            10,
+            20,
+            Source::Remote,
+            1,
+            false,
+            b"new",
+        )
         .unwrap();
 
     assert_eq!(entry.file, "cat-1.gif");
@@ -256,7 +309,17 @@ fn a_failed_manifest_save_rolls_back_the_media_file_and_entry() {
     fs::create_dir(&manifest).unwrap();
 
     let error = library
-        .add_bytes("cat", "Cat", Kind::Gif, 10, 20, Source::Remote, 1, b"bytes")
+        .add_bytes(
+            "cat",
+            "Cat",
+            Kind::Gif,
+            10,
+            20,
+            Source::Remote,
+            1,
+            false,
+            b"bytes",
+        )
         .unwrap_err();
 
     assert!(error.to_string().contains(MANIFEST_NAME));
@@ -303,6 +366,7 @@ fn deleting_one_variant_leaves_the_other_variant_and_its_file() {
             20,
             Source::Remote,
             1,
+            false,
             b"gif",
         )
         .unwrap();
@@ -315,6 +379,7 @@ fn deleting_one_variant_leaves_the_other_variant_and_its_file() {
             20,
             Source::Remote,
             2,
+            false,
             b"webp",
         )
         .unwrap();
@@ -336,7 +401,17 @@ fn deleting_an_entry_whose_file_vanished_still_removes_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
     let entry = library
-        .add_bytes("gone", "Gone", Kind::Gif, 10, 20, Source::Remote, 1, b"gif")
+        .add_bytes(
+            "gone",
+            "Gone",
+            Kind::Gif,
+            10,
+            20,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
         .unwrap();
     fs::remove_file(library.path_for(&entry)).unwrap();
 
@@ -354,7 +429,17 @@ fn a_failed_delete_leaves_the_library_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
     let entry = library
-        .add_bytes("kept", "Kept", Kind::Gif, 10, 20, Source::Remote, 1, b"gif")
+        .add_bytes(
+            "kept",
+            "Kept",
+            Kind::Gif,
+            10,
+            20,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
         .unwrap();
 
     // A write-protected library directory makes removing the media file fail.
@@ -374,10 +459,30 @@ fn bumping_a_variant_is_persisted_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
     library
-        .add_bytes("one", "One", Kind::Gif, 1, 1, Source::Remote, 1, b"1")
+        .add_bytes(
+            "one",
+            "One",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            1,
+            false,
+            b"1",
+        )
         .unwrap();
     library
-        .add_bytes("two", "Two", Kind::Gif, 1, 1, Source::Remote, 2, b"2")
+        .add_bytes(
+            "two",
+            "Two",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            2,
+            false,
+            b"2",
+        )
         .unwrap();
     assert_eq!(library.entries()[0].id, "two");
 
@@ -407,7 +512,7 @@ fn media_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
 
 fn add(library: &mut Library, id: &str, kind: Kind, source: Source, bytes: &[u8]) -> Entry {
     library
-        .add_bytes(id, id, kind, 1, 1, source, 1, bytes)
+        .add_bytes(id, id, kind, 1, 1, source, 1, false, bytes)
         .unwrap()
 }
 
@@ -588,6 +693,7 @@ fn an_unchanged_name_changes_nothing() {
             1,
             Source::Remote,
             1,
+            false,
             b"remote",
         )
         .unwrap();

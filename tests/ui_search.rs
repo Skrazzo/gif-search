@@ -405,7 +405,17 @@ fn clearing_the_query_restores_the_library_grid() {
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
     library
-        .add_bytes("saved", "Saved", Kind::Gif, 1, 1, Source::Remote, 1, b"gif")
+        .add_bytes(
+            "saved",
+            "Saved",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
         .unwrap();
     let fake = Rc::new(FakeSource::new(vec![Ok(page(&["remote"], false))]));
     let source: Rc<dyn GifSource> = fake.clone();
@@ -457,6 +467,7 @@ fn a_new_search_resets_the_scroll_to_the_top() {
                 1,
                 Source::Remote,
                 index,
+                false,
                 b"gif",
             )
             .unwrap();
@@ -535,7 +546,17 @@ fn the_search_footer_hides_delete_rename_and_import() {
 fn search_with_library(dir: &Path, items: Vec<GifResult>) -> Runtime<AppState> {
     let mut library = Library::open(dir).unwrap();
     library
-        .add_bytes("saved", "Saved", Kind::Gif, 1, 1, Source::Remote, 1, b"gif")
+        .add_bytes(
+            "saved",
+            "Saved",
+            Kind::Gif,
+            1,
+            1,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
         .unwrap();
     let source: Rc<dyn GifSource> = Rc::new(FakeSource::new(Vec::new()));
     let mut state = AppState {

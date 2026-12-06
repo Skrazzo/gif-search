@@ -373,6 +373,7 @@ fn entry_result(library: &Library, entry: &Entry) -> GifResult {
         copy: media,
         file: Some(path),
         kind: Some(entry.kind),
+        compression_failed: entry.compression_failed,
     }
 }
 
@@ -393,6 +394,7 @@ fn import_item(path: &Path) -> GifResult {
         copy: media,
         file: Some(path.to_path_buf()),
         kind: None,
+        compression_failed: false,
     }
 }
 
@@ -758,7 +760,8 @@ fn copy_gif(state: &mut AppState, request: &CopyRequest) -> Result<CopyOutcome, 
             item,
             &state.copy_once_dir,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?
+        .bytes;
         let path = state.copy_once_dir.join(format!(
             "{}.{}",
             library::safe_stem(&item.id),

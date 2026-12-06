@@ -58,25 +58,28 @@ pub fn first_frame_webp(
     Ok(())
 }
 
-/// `magick <in> -coalesce -resize {WIDTH}x> -dither None -colors {COLORS} -fuzz {FUZZ}%
-/// -layers Optimize <out>`, matching the old app's order and output size. Compression is
-/// attempted once, on first save.
+/// `magick <in> -coalesce -resize {max_width}x> -dither None -colors {colors} -fuzz {fuzz}%
+/// -layers Optimize <out>`, matching the old app's argument order. The caller picks the
+/// settings: `COMPRESS_*` for the first pass, `STRONG_COMPRESS_*` for the second.
 pub fn compress_gif(
     runner: &dyn CommandRunner,
     input: &Path,
     output: &Path,
+    max_width: u32,
+    colors: u32,
+    fuzz: u32,
 ) -> Result<(), ImagingError> {
     let args = vec![
         input.to_string_lossy().into_owned(),
         "-coalesce".to_string(),
         "-resize".to_string(),
-        format!("{}x>", crate::library::COMPRESS_MAX_WIDTH),
+        format!("{max_width}x>"),
         "-dither".to_string(),
         "None".to_string(),
         "-colors".to_string(),
-        crate::library::COMPRESS_COLORS.to_string(),
+        colors.to_string(),
         "-fuzz".to_string(),
-        format!("{}%", crate::library::COMPRESS_FUZZ),
+        format!("{fuzz}%"),
         "-layers".to_string(),
         "Optimize".to_string(),
         output.to_string_lossy().into_owned(),

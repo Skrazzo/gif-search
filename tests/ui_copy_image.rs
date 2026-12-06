@@ -116,6 +116,7 @@ fn local_item(library: &Library, entry: &Entry) -> GifResult {
         kind: Some(entry.kind),
         copy: Media::default(),
         thumb: Media::default(),
+        compression_failed: false,
     }
 }
 
@@ -202,7 +203,17 @@ fn copy_image_creates_a_webp_variant_beside_the_gif() {
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
     library
-        .add_bytes("cat", "Cat", Kind::Gif, 320, 200, Source::Remote, 1, b"gif")
+        .add_bytes(
+            "cat",
+            "Cat",
+            Kind::Gif,
+            320,
+            200,
+            Source::Remote,
+            1,
+            false,
+            b"gif",
+        )
         .unwrap();
     let webp_bytes = fs::read(fixture("still.webp")).unwrap();
     let source = Rc::new(FakeSource::new(b"source gif".to_vec()));
@@ -315,6 +326,7 @@ fn copy_image_on_a_library_gif_creates_and_copies_a_webp() {
             200,
             Source::Remote,
             1,
+            false,
             b"gif bytes",
         )
         .unwrap();
@@ -431,7 +443,17 @@ fn an_already_cached_webp_copies_with_zero_source_calls() {
     let mut library = Library::open(dir.path()).unwrap();
     let webp = fs::read(fixture("still.webp")).unwrap();
     library
-        .add_bytes("cat", "Cat", Kind::Webp, 70, 50, Source::Remote, 1, &webp)
+        .add_bytes(
+            "cat",
+            "Cat",
+            Kind::Webp,
+            70,
+            50,
+            Source::Remote,
+            1,
+            false,
+            &webp,
+        )
         .unwrap();
     let source = Rc::new(FakeSource::new(b"unused".to_vec()));
     let clipboard = Rc::new(FakeClipboard::new());

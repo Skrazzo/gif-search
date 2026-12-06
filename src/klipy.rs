@@ -32,6 +32,8 @@ pub struct GifResult {
     pub file: Option<PathBuf>,
     /// The library variant, when `file` is set.
     pub kind: Option<Kind>,
+    /// The library entry's `compression_failed`; the caption shows its size in `accent`.
+    pub compression_failed: bool,
 }
 
 /// One page of results.
@@ -248,6 +250,7 @@ impl Item {
             copy,
             file: None,
             kind: None,
+            compression_failed: false,
         })
     }
 }

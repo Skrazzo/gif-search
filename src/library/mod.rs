@@ -26,6 +26,15 @@ pub const COMPRESS_MAX_WIDTH: u32 = 380;
 pub const COMPRESS_COLORS: u32 = 128;
 /// Fuzz percentage for layer optimisation.
 pub const COMPRESS_FUZZ: u32 = 5;
+/// When the best result so far (the original, if the first pass did not beat it) is above this
+/// size, the original is re-encoded with the `STRONG_*` settings.
+pub const STRONG_COMPRESS_ABOVE_BYTES: u64 = 1536 * 1024;
+/// Maximum width for the second, stronger compression pass.
+pub const STRONG_COMPRESS_MAX_WIDTH: u32 = 280;
+/// Palette size for the second, stronger compression pass.
+pub const STRONG_COMPRESS_COLORS: u32 = 64;
+/// Fuzz percentage for the second, stronger compression pass.
+pub const STRONG_COMPRESS_FUZZ: u32 = 10;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -58,7 +67,9 @@ impl From<LibraryError> for SaveError {
 /// Downloads, optionally compresses, and stores a GIF at the front of the library.
 ///
 /// An already-registered variant is bumped without downloading or re-compressing. Compression
-/// keeps the original bytes when `magick` fails, times out, or produces an empty/larger file.
+/// keeps the smallest non-empty pass result that beats the original; while the best so far is
+/// over [`STRONG_COMPRESS_ABOVE_BYTES`] a stronger second pass runs from the original. When no
+/// pass beats it, the original bytes are stored and the entry gets `compression_failed`.
 pub fn save_gif(
     library: &mut Library,
     source: &dyn GifSource,
@@ -71,7 +82,7 @@ pub fn save_gif(
         return Ok(existing);
     }
 
-    let bytes = fetch_gif_bytes(source, runner, result, library.dir())?;
+    let prepared = fetch_gif_bytes(source, runner, result, library.dir())?;
 
     let entry = library.add_bytes(
         &result.id,
@@ -81,7 +92,8 @@ pub fn save_gif(
         result.copy.height,
         Source::Remote,
         added_at,
-        &bytes,
+        prepared.compression_failed,
+        &prepared.bytes,
     )?;
     Ok(entry)
 }
@@ -93,7 +105,7 @@ pub fn fetch_gif_bytes(
     runner: &dyn CommandRunner,
     result: &GifResult,
     dir: &Path,
-) -> Result<Vec<u8>, SaveError> {
+) -> Result<Prepared, SaveError> {
     let url = result.copy.url.trim();
     if url.is_empty() {
         return Err(SaveError::Download(KlipyError::message(
@@ -104,7 +116,11 @@ pub fn fetch_gif_bytes(
     if original.len() as u64 > MAX_GIF_BYTES {
         compress_or_original(dir, runner, &original).map_err(SaveError::Library)
     } else {
-        Ok(original)
+        Ok(Prepared {
+            format: Format::Gif,
+            bytes: original,
+            compression_failed: false,
+        })
     }
 }
 
@@ -188,6 +204,7 @@ pub fn save_webp(
         result.copy.height,
         Source::Remote,
         added_at,
+        false,
         &bytes,
     )?;
     Ok(entry)
@@ -243,16 +260,19 @@ pub fn import_file(
             0,
             Source::Import,
             added_at,
+            prepared.compression_failed,
             &prepared.bytes,
         )
         .map_err(ImportError::Library)
 }
 
-/// A file run through the import pipeline: its format and the bytes to store.
+/// A file run through the import pipeline: its format, the bytes to store, and whether
+/// compression ran but kept the original (see [`Entry::compression_failed`]).
 #[derive(Debug)]
 pub struct Prepared {
     pub format: Format,
     pub bytes: Vec<u8>,
+    pub compression_failed: bool,
 }
 
 /// The import pipeline for one file, used by the import screen and the startup scan.
@@ -271,14 +291,18 @@ pub fn prepare_file(
         source,
     })?;
     let format = sniff(&bytes).ok_or(ImportError::Unsupported)?;
+    if format == Format::Gif && rewrites(format, bytes.len() as u64, compress) {
+        return compress_or_original(dir, runner, &bytes).map_err(ImportError::Library);
+    }
     let bytes = match format {
-        Format::Gif if rewrites(format, bytes.len() as u64, compress) => {
-            compress_or_original(dir, runner, &bytes).map_err(ImportError::Library)?
-        }
         Format::Png | Format::Jpeg => first_frame_bytes(dir, runner, &bytes)?,
         Format::Gif | Format::Webp => bytes,
     };
-    Ok(Prepared { format, bytes })
+    Ok(Prepared {
+        format,
+        bytes,
+        compression_failed: false,
+    })
 }
 
 /// Whether the import pipeline rewrites a file of this format and size: a GIF over
@@ -333,11 +357,13 @@ fn first_frame_bytes(
     Ok(bytes)
 }
 
+/// Runs the compression passes on a GIF and keeps the smallest result that beats the original,
+/// or the original with `compression_failed` set when none does.
 fn compress_or_original(
     dir: &Path,
     runner: &dyn CommandRunner,
     original: &[u8],
-) -> Result<Vec<u8>, LibraryError> {
+) -> Result<Prepared, LibraryError> {
     let input = temp_path(dir, "gif");
     let output = temp_path(dir, "compressed.gif");
     std::fs::write(&input, original).map_err(|source| LibraryError::Io {
@@ -345,15 +371,38 @@ fn compress_or_original(
         source,
     })?;
 
-    let compressed = compress_gif(runner, &input, &output)
-        .ok()
-        .and_then(|()| std::fs::read(&output).ok())
-        .filter(|bytes| !bytes.is_empty() && bytes.len() < original.len());
+    // Each pass reads the original, never the first-pass output, so nothing is quantised twice.
+    let pass = |max_width, colors, fuzz, smaller_than: usize| {
+        compress_gif(runner, &input, &output, max_width, colors, fuzz)
+            .ok()
+            .and_then(|()| std::fs::read(&output).ok())
+            .filter(|bytes| !bytes.is_empty() && bytes.len() < smaller_than)
+    };
+    let mut best = pass(
+        COMPRESS_MAX_WIDTH,
+        COMPRESS_COLORS,
+        COMPRESS_FUZZ,
+        original.len(),
+    );
+    let best_len = best.as_ref().map_or(original.len(), Vec::len);
+    if best_len as u64 > STRONG_COMPRESS_ABOVE_BYTES {
+        best = pass(
+            STRONG_COMPRESS_MAX_WIDTH,
+            STRONG_COMPRESS_COLORS,
+            STRONG_COMPRESS_FUZZ,
+            best_len,
+        )
+        .or(best);
+    }
 
     let _ = std::fs::remove_file(&input);
     let _ = std::fs::remove_file(&output);
 
-    Ok(compressed.unwrap_or_else(|| original.to_vec()))
+    Ok(Prepared {
+        format: Format::Gif,
+        compression_failed: best.is_none(),
+        bytes: best.unwrap_or_else(|| original.to_vec()),
+    })
 }
 
 /// A unique temp path inside `dir`, for same-directory atomic writes and compression.
@@ -520,8 +569,8 @@ impl Library {
     ///
     /// With a pipeline result, the result replaces the file first. It is written in full to a
     /// temp file beside it and renamed into place, so a failure leaves the original intact. A GIF
-    /// the pipeline kept (compression failed or grew the file) is not rewritten. Without a result
-    /// the file is registered as it is.
+    /// the pipeline kept is not rewritten, and its entry gets `compression_failed`. Without a
+    /// result the file is registered as it is.
     ///
     /// A WebP under another extension (a converted PNG/JPEG) then moves to `<stem>.webp`, with a
     /// numeric suffix when that name is taken, so nothing is overwritten. A quit between the two
@@ -540,19 +589,23 @@ impl Library {
             })
         };
 
-        let (kind, file) = match prepared {
+        let (kind, file, compression_failed) = match prepared {
             None => match detect_format(path) {
-                Some(format @ (Format::Gif | Format::Webp)) => (format.kind(), name),
+                Some(format @ (Format::Gif | Format::Webp)) => (format.kind(), name, false),
                 _ => return Err(ImportError::Unsupported),
             },
-            Some(Prepared { format, bytes }) => {
+            Some(Prepared {
+                format,
+                bytes,
+                compression_failed,
+            }) => {
                 // The pipeline only ever returns smaller GIF bytes, so an equal length is the
                 // original; a PNG/JPEG is always converted.
                 let len = fs::metadata(path).map_err(|source| io(path, source))?.len();
                 if matches!(format, Format::Png | Format::Jpeg) || len != bytes.len() as u64 {
                     write_atomic(path, &bytes).map_err(ImportError::Library)?;
                 }
-                (format.kind(), name)
+                (format.kind(), name, compression_failed)
             }
         };
         let is_webp = |file: &str| {
@@ -586,6 +639,7 @@ impl Library {
             height: 0,
             source: Source::Import,
             added_at,
+            compression_failed,
         };
         self.manifest.insert_front(entry.clone());
         if let Err(error) = self.save_manifest() {
@@ -608,6 +662,7 @@ impl Library {
         height: u32,
         source: Source,
         added_at: u64,
+        compression_failed: bool,
         bytes: &[u8],
     ) -> Result<Entry, LibraryError> {
         if let Some(existing) = self.manifest.find(id, kind).cloned() {
@@ -630,6 +685,7 @@ impl Library {
             height,
             source,
             added_at,
+            compression_failed,
         };
         self.manifest.insert_front(entry.clone());
         if let Err(error) = self.save_manifest() {

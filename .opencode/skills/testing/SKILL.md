@@ -502,6 +502,17 @@ inventory in `docs/phase-1-todo.md`.
   The fake writes its canned bytes to the last argv path; for larger/empty/timeout cases it
   returns or writes the wrong thing and the test asserts the original bytes survive.
 - Threshold tests use `MAX_GIF_BYTES` exactly and +1; never write `500 * 1024`.
+- The second pass: `TestRunner::sequence` gives one action per magick call (the last repeats).
+  `save_big(first, second)` starts from an original over `STRONG_COMPRESS_ABOVE_BYTES`
+  (`BIG_ORIGINAL`) and returns the stored bytes, the calls and the stored `compression_failed`;
+  `save_with_two_passes` is its case where the first pass writes exactly that size (no second
+  call) or +1 (second call, from the same input path). A first pass that does not beat the
+  original (`failed_first_passes()`: larger, equal, empty, error, timeout) still runs the second.
+- `compression_failed` is set only when compression ran and no pass beat the original. Read it
+  back from disk (`failed_flag` reopens the library); an original under the strong threshold
+  makes one call, so a single failing action covers it. The grid colour check is
+  `a_gif_that_could_not_be_compressed_shows_its_size_in_accent` (`tests/ui_home.rs`): a flagged
+  and an unflagged entry, `size-<cell key>` `text_color` against `config.colors`.
 - After every failure path, walk the library directory and assert no dotfile/`*.tmp` remains;
   the compression input/output temps live inside the library so "same directory rename" holds.
 

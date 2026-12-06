@@ -53,6 +53,10 @@ pub struct Entry {
     pub height: u32,
     pub source: Source,
     pub added_at: u64,
+    /// Compression ran but no pass beat the original, so the original bytes were kept.
+    /// Written only when true; older manifests without it load as false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compression_failed: bool,
 }
 
 /// The manifest. Vector order is recency, newest first.

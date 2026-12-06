@@ -175,7 +175,7 @@ quit = "esc"
 - [ ] The back button does what Escape does on that screen's grid: it returns to the home screen. It is not shown on the home screen.
 - [ ] The grid starts 8 px below the divider, and its left and right edges line up with the search box text inset (16 px from the window edge).
 - [ ] The grid is responsive: cells are square, 8 px gutters between columns and between rows, 250 px minimum side. The column count is the most complete columns that fit at the minimum, and the cells then stretch equally to fill the row, so widening the window grows every cell until one more column fits. At the default 1056 px width that is 4 columns (2 × 16 + 4 × 250 + 3 × 8).
-- [ ] A cell is a `surface` box with 4 px inner padding holding the media (4 px clear on every side, including when selected: the selection ring is drawn just outside the box), and a caption line under the box, outside it: the name on the left, truncated, and the file size on the right in `muted`.
+- [ ] A cell is a `surface` box with 4 px inner padding holding the media (4 px clear on every side, including when selected: the selection ring is drawn just outside the box), and a caption line under the box, outside it: the name on the left, truncated, and the file size on the right in `muted`, or in `accent` for a library entry with `compression_failed` (see Library and compression), as a sign the GIF could not be compressed.
 - [ ] File size reads `412 KB` below 1 MB and `1.2 MB` from there up (1024-based). Library and import cells read it from the file; a search result shows the size Klipy reported and no size when it reported none.
 - [ ] A visible cell whose media is still on its way shows the text `Loading...` in `muted` in place of the media.
 - [ ] Every corner radius is 8 px: grid cells, buttons, inputs, the modal and the drop zone. The checkbox (3 px on a small box) and the progress bar (a pill) keep their own.
@@ -255,12 +255,12 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [ ] Two configured libraries are never merged; the manifest is per directory.
 - [ ] A synced folder (e.g. `~/Seafile/Pictures/gifs`) works as a library path: only relative reads/writes inside that directory are used, nothing assumes the default location.
 - [ ] No migration from the old `~/.cache/gif-search`; the new app starts with an empty library.
-- [ ] Manifest records recency order plus id, description, thumbnail dimensions, and media type.
+- [ ] Manifest records recency order plus id, description, thumbnail dimensions, media type, and `compression_failed` (true when compression ran but the original was kept; false or absent otherwise, so older manifests still load).
 - [ ] Manifest writes are atomic so a crash cannot truncate it.
 - [ ] GIF and WebP variants of the same id are independent entries.
 - [ ] Filenames are sanitised so remote ids cannot escape the library directory; imported basenames (spaces, punctuation) are preserved. Leading dots are dropped, so no name (an import, a rename) becomes a hidden file the scan would ignore.
-- [ ] GIFs over 500 KiB are re-encoded with ImageMagick to 380 px max width, 128 colours, no dither, 5% fuzz, optimised layers. Compression runs on first save only.
-- [ ] Compression falls back to the original bytes when `magick` errors, times out, or produces a larger/empty file.
+- [ ] GIFs over 500 KiB are re-encoded with ImageMagick to 380 px max width, 128 colours, no dither, 5% fuzz, optimised layers. When the best result so far is still over 1.5 MiB (including when the first pass errored, timed out, or was empty or not smaller, so the best so far is the original), a second pass re-encodes the original (not the first result) to 280 px, 64 colours, 10% fuzz, with the same other settings and its own timeout. Compression runs on first save only.
+- [ ] A pass result counts only when it is non-empty and smaller than the original; the smallest one is kept. When no pass beats the original (`magick` errors, times out, or produces a larger/empty file), the original bytes are kept and the entry gets `compression_failed`, so it is not retried. GIFs at or under 500 KiB, imports with "Compress GIFs" unchecked, and non-GIF media never get it.
 - [ ] Library items load as local `file://` URLs, most recent first.
 - [ ] `is_cached` and `delete` operate per media variant; deleting removes the manifest entry too.
 - [ ] On startup the library directory is scanned for media files that are not in the manifest (self-healing for files copied in manually). Entries whose file is gone are dropped, and temp files an earlier run left behind (it quit mid-write) are removed; the running app's own temp files and other dot files are left alone.

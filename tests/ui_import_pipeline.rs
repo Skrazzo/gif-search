@@ -199,6 +199,7 @@ fn a_small_gif_is_copied_byte_for_byte_without_magick() {
     assert_eq!(runner.calls(), 0, "a small GIF is not re-compressed");
     let entry = library_entry(&runtime, 0);
     assert_eq!(entry.kind, Kind::Gif);
+    assert!(!entry.compression_failed);
     assert_eq!(imported_bytes(&runtime, &entry), fs::read(&gif).unwrap());
 }
 
@@ -222,6 +223,7 @@ fn a_large_gif_is_compressed_once_and_the_result_is_imported() {
     assert_eq!(runner.calls(), 1, "one compression call");
     let entry = library_entry(&runtime, 0);
     assert_eq!(entry.kind, Kind::Gif);
+    assert!(!entry.compression_failed);
     assert_eq!(
         imported_bytes(&runtime, &entry),
         compressed,
@@ -249,6 +251,33 @@ fn a_large_gif_without_compress_is_copied_as_is() {
 
     assert_eq!(runner.calls(), 0);
     assert_eq!(imported_bytes(&runtime, &library_entry(&runtime, 0)), bytes);
+    assert!(
+        !library_entry(&runtime, 0).compression_failed,
+        "compression never ran, so it did not fail"
+    );
+}
+
+#[test]
+fn a_large_gif_whose_compression_fails_is_imported_as_is_and_flagged() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("files");
+    fs::create_dir_all(&files).unwrap();
+    let gif = files.join("large.gif");
+    let mut bytes = fs::read(fixture("square.gif")).unwrap();
+    bytes.resize(MAX_GIF_BYTES as usize + 1, 0);
+    fs::write(&gif, &bytes).unwrap();
+    let runner = Arc::new(FakeRunner::with_outputs());
+    runner.fail.store(true, Ordering::SeqCst);
+    let mut runtime = render(start(dir.path(), runner.clone()));
+    open_import(&mut runtime);
+    queue(&mut runtime, &[gif.clone()]);
+
+    run_batch(&mut runtime);
+
+    assert_eq!(runner.calls(), 1, "under the strong threshold: one pass");
+    assert_eq!(imported_bytes(&runtime, &library_entry(&runtime, 0)), bytes);
+    let reopened = Library::open(dir.path().join("library")).unwrap();
+    assert!(reopened.entries()[0].compression_failed);
 }
 
 #[test]
@@ -277,6 +306,7 @@ fn png_and_jpeg_become_native_size_webp_and_the_originals_stay() {
         let entry = library_entry(&runtime, index);
         assert_eq!(entry.kind, Kind::Webp);
         assert_eq!(imported_bytes(&runtime, &entry), expected);
+        assert!(!entry.compression_failed);
     }
     assert!(png.exists(), "the PNG original stays");
     assert!(jpeg.exists(), "the JPEG original stays");

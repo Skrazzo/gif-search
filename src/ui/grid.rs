@@ -1,6 +1,7 @@
 //! Responsive results grid: square cells that stretch to fill the row, 8 px gutters.
 //!
-//! A cell is a `surface` box holding the media and a caption line under it (name, file size).
+//! A cell is a `surface` box holding the media and a caption line under it (name, file size; the
+//! size is `accent` instead of `muted` for a library entry with `compression_failed`).
 //! The box paints its media through [`crate::ui::media::Media`], which decodes local files and
 //! fetches remote thumbnails only for the visible window; the box stays empty when the file is
 //! missing or undecodable, and the caption still names it.
@@ -243,7 +244,11 @@ pub fn cell(
             text(file_size(bytes))
                 .key(format!("size-{}", cell_key(item)))
                 .font(type_::LABEL)
-                .color(colors.muted),
+                .color(if item.compression_failed {
+                    colors.accent
+                } else {
+                    colors.muted
+                }),
         );
     }
 

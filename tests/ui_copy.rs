@@ -113,6 +113,7 @@ fn library_item(library: &Library, id: &str) -> GifResult {
         kind: Some(Kind::Gif),
         copy: Media::default(),
         thumb: Media::default(),
+        compression_failed: false,
     }
 }
 
@@ -254,11 +255,22 @@ fn copy_on_an_already_library_item_is_instant_and_bumps_it() {
             10,
             Source::Remote,
             1,
+            false,
             &bytes,
         )
         .unwrap();
     library
-        .add_bytes("other", "Other", Kind::Gif, 10, 10, Source::Remote, 2, b"x")
+        .add_bytes(
+            "other",
+            "Other",
+            Kind::Gif,
+            10,
+            10,
+            Source::Remote,
+            2,
+            false,
+            b"x",
+        )
         .unwrap();
     let item = library_item(&library, "cached");
     let source = Rc::new(FakeSource::new(b"unused".to_vec()));
@@ -349,6 +361,7 @@ fn copy_once_on_a_library_item_behaves_like_a_normal_copy() {
             10,
             Source::Remote,
             1,
+            false,
             b"x",
         )
         .unwrap();
