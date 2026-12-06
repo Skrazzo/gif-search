@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use common::{QuerySource, click, element, footer_text, key_event, rect};
 use gif_search::app::{self, AppState, Mode, view};
+use gif_search::config::DEFAULT_GRID_MIN_SIDE;
 use gif_search::keybinds::{Action, Combo, ComboKey, Keybinds};
 use gif_search::klipy::{GifResult, GifSource};
 use gif_search::ui::{footer, grid, media};
@@ -66,7 +67,7 @@ fn items(count: usize) -> Vec<GifResult> {
 fn cells_are_8_apart_with_media_4_inside_an_8_rounded_box() {
     let mut runtime = runtime(state_with(items(6)));
     resize(&mut runtime, app::WINDOW_SIZE.0);
-    let columns = grid::columns(app::WINDOW_SIZE.0);
+    let columns = grid::columns(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE);
     let first = rect(&runtime, "box-cell-i0");
     let next = rect(&runtime, "box-cell-i1");
     let cell = rect(&runtime, "cell-i0");
@@ -83,19 +84,42 @@ fn cells_are_8_apart_with_media_4_inside_an_8_rounded_box() {
 }
 
 #[test]
-fn the_default_window_shows_four_columns() {
-    assert_eq!(grid::columns(app::WINDOW_SIZE.0), 4);
+fn the_default_window_shows_five_columns() {
+    assert_eq!(grid::columns(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE), 5);
+}
+
+#[test]
+fn configured_thumbnail_size_changes_layout_and_keyboard_movement() {
+    let (_dir, path) = common::config_file("grid_min_side = 250\n");
+    let mut state = state_with(items(6));
+    state.config = gif_search::config::Config::load_with_env(&path, &common::no_env).unwrap();
+    let mut runtime = runtime(state);
+    resize(&mut runtime, app::WINDOW_SIZE.0);
+    let first = rect(&runtime, "box-cell-i0");
+    let last = rect(&runtime, "box-cell-i3");
+    let next_row = rect(&runtime, "box-cell-i4");
+    assert_eq!(last[1], first[1]);
+    assert_eq!(next_row[0], first[0]);
+    assert!(next_row[1] > first[1]);
+
+    click(&mut runtime, "cell-i0");
+    key(&mut runtime, Key::Down, Mods::default());
+    assert_eq!(runtime.state.selected, 4);
 }
 
 #[test]
 fn a_column_is_added_exactly_when_one_more_minimum_cell_fits() {
     for columns in 1..8 {
         let fits = 2.0 * grid::INSET
-            + columns as f32 * grid::MIN_SIDE
+            + columns as f32 * DEFAULT_GRID_MIN_SIDE as f32
             + (columns - 1) as f32 * grid::GUTTER;
-        assert_eq!(grid::columns(fits), columns, "{columns} fit at {fits}");
         assert_eq!(
-            grid::columns(fits - 1.0),
+            grid::columns(fits, DEFAULT_GRID_MIN_SIDE),
+            columns,
+            "{columns} fit at {fits}"
+        );
+        assert_eq!(
+            grid::columns(fits - 1.0, DEFAULT_GRID_MIN_SIDE),
             (columns - 1).max(1),
             "one point narrower drops a column"
         );
@@ -107,7 +131,7 @@ fn square_cells_stretch_to_fill_the_row_between_the_insets() {
     let mut runtime = runtime(state_with(items(10)));
     for width in [app::WINDOW_SIZE.0, app::WINDOW_SIZE.0 + 200.0] {
         resize(&mut runtime, width);
-        let columns = grid::columns(width);
+        let columns = grid::columns(width, DEFAULT_GRID_MIN_SIDE);
         let first = rect(&runtime, "box-cell-i0");
         let last = rect(&runtime, &format!("box-cell-i{}", columns - 1));
         let below = rect(&runtime, &format!("box-cell-i{columns}"));
@@ -126,11 +150,11 @@ fn square_cells_stretch_to_fill_the_row_between_the_insets() {
             "{width}: {columns} columns, then the next row"
         );
     }
-    let narrow = grid::side(app::WINDOW_SIZE.0);
-    let wide = grid::side(app::WINDOW_SIZE.0 + 200.0);
+    let narrow = grid::side(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE);
+    let wide = grid::side(app::WINDOW_SIZE.0 + 200.0, DEFAULT_GRID_MIN_SIDE);
     assert_eq!(
-        grid::columns(app::WINDOW_SIZE.0),
-        grid::columns(app::WINDOW_SIZE.0 + 200.0),
+        grid::columns(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE),
+        grid::columns(app::WINDOW_SIZE.0 + 200.0, DEFAULT_GRID_MIN_SIDE),
         "the setup keeps the column count"
     );
     assert!(
@@ -144,11 +168,15 @@ fn rows_are_spaced_by_the_width_dependent_row_height() {
     let mut runtime = runtime(state_with(items(12)));
     for width in [app::WINDOW_SIZE.0, app::WINDOW_SIZE.0 + 200.0] {
         resize(&mut runtime, width);
-        let columns = grid::columns(width);
+        let columns = grid::columns(width, DEFAULT_GRID_MIN_SIDE);
         let first = rect(&runtime, "box-cell-i0");
         let below = rect(&runtime, &format!("box-cell-i{columns}"));
         assert!(
-            (below[1] - first[1] - media::row_height(runtime.state.grid_width)).abs() < 0.5,
+            (below[1]
+                - first[1]
+                - media::row_height(runtime.state.grid_width, runtime.state.config.grid_min_side))
+            .abs()
+                < 0.5,
             "{width}: rows {first:?} and {below:?}"
         );
     }
@@ -341,9 +369,9 @@ fn the_grid_renders_one_cell_per_item() {
     for key in ["cell-a", "cell-b", "cell-c"] {
         assert!(runtime.find(key).is_some(), "{key} rendered");
     }
-    let [_, _, width, height] = rect(&runtime, "box-cell-a");
-    let side = grid::side(runtime.state.grid_width);
-    assert_eq!((width, height), (side, side));
+    let cell = rect(&runtime, "box-cell-a");
+    let side = grid::side(runtime.state.grid_width, runtime.state.config.grid_min_side);
+    common::assert_square_size(cell, side);
 }
 
 #[test]
@@ -353,7 +381,7 @@ fn selection_moves_with_the_configured_bindings_and_clamps() {
         .map(|id| item(id, id))
         .collect();
     let mut runtime = runtime(state_with(items));
-    let columns = grid::columns(runtime.state.grid_width);
+    let columns = grid::columns(runtime.state.grid_width, runtime.state.config.grid_min_side);
     let bindings = runtime.state.config.keybinds.clone();
 
     for combo in bindings.get(Action::MoveRight) {
@@ -831,7 +859,7 @@ fn assert_selection_scrolls_into_view(mut runtime: Runtime<AppState>) {
 
     assert_eq!(
         runtime.state.selected,
-        6 * grid::columns(runtime.state.grid_width)
+        6 * grid::columns(runtime.state.grid_width, runtime.state.config.grid_min_side)
     );
     let selected = runtime.state.visible_items()[runtime.state.selected].clone();
     let cell = rect(&runtime, &grid::box_key(&selected));

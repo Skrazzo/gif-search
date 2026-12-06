@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gif_search::app::{self, AppState, Mode, StartOptions, view};
 use gif_search::command::{CommandError, CommandRunner};
+use gif_search::config::DEFAULT_GRID_MIN_SIDE;
 use gif_search::keybinds::{Action, Combo, ComboKey};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Media, Page};
 use gif_search::library::Library;
@@ -155,6 +156,14 @@ pub fn rect(runtime: &Runtime<AppState>, key: &str) -> [f32; 4] {
         .0
 }
 
+#[track_caller]
+pub fn assert_square_size([_, _, width, height]: [f32; 4], side: f32) {
+    assert!(
+        (width - side).abs() < 0.01 && (height - side).abs() < 0.01,
+        "expected a {side}-point square, got {width} × {height}"
+    );
+}
+
 pub fn footer_text(runtime: &Runtime<AppState>) -> String {
     runtime
         .elements()
@@ -178,7 +187,7 @@ pub fn cell_keys(runtime: &Runtime<AppState>) -> Vec<String> {
 
 /// The cell image side at the default window width, the size the view decodes at.
 pub fn image_side() -> f32 {
-    grid::image_side(app::WINDOW_SIZE.0)
+    grid::image_side(app::WINDOW_SIZE.0, DEFAULT_GRID_MIN_SIDE)
 }
 
 /// A remote search result whose copy tier is a 320×200 GIF.

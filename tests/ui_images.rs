@@ -134,7 +134,6 @@ fn the_media_fills_the_box_inside_its_inner_padding() {
 
 #[test]
 fn decoded_thumbnails_fill_the_image_box() {
-    let (max_w, max_h) = (image_side(), image_side());
     for name in ["portrait", "square", "wide"] {
         let path = fixture(&format!("{name}.gif"));
         let item = local_item(name, path.clone());
@@ -164,11 +163,7 @@ fn decoded_thumbnails_fill_the_image_box() {
         }
 
         let after = rect(&runtime, &image_key);
-        assert_eq!(
-            (after[2], after[3]),
-            (max_w, max_h),
-            "{name}: the decoded image fills the image box"
-        );
+        common::assert_square_size(after, image_side());
         assert!(
             runtime.find(&loading).is_none(),
             "{name}: Loading... replaced"
@@ -187,7 +182,7 @@ fn a_wider_window_decodes_the_media_at_the_larger_size_it_draws() {
     for _ in 0..3 {
         runtime.frame(1.0 / 60.0);
     }
-    let drawn = grid::image_side(runtime.state.grid_width);
+    let drawn = grid::image_side(runtime.state.grid_width, runtime.state.config.grid_min_side);
     assert!(drawn > image_side(), "the setup grows the cell: {drawn}");
 
     let media = runtime.state.media.as_ref().expect("media");
@@ -207,7 +202,7 @@ fn a_wider_window_decodes_the_media_at_the_larger_size_it_draws() {
     runtime.update(|_, tx| tx.instant());
     runtime.frame(1.0 / 60.0);
     let painted = rect(&runtime, &format!("{}-image", grid::cell_key(&item)));
-    assert_eq!((painted[2], painted[3]), (drawn, drawn));
+    common::assert_square_size(painted, drawn);
     drop(image);
 }
 

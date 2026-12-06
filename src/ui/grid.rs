@@ -14,8 +14,6 @@ use crate::klipy::GifResult;
 use crate::theme::{Palette, RADIUS};
 use crate::ui::media;
 
-/// The smallest side a cell may have before a column is dropped.
-pub const MIN_SIDE: f32 = 250.0;
 pub const GUTTER: f32 = 8.0;
 /// The grid's left and right inset from the window edge, shared with the header.
 pub const INSET: f32 = 16.0;
@@ -29,21 +27,21 @@ pub const CAPTION_GAP: f32 = 4.0;
 /// The selection ring's width. It is drawn outside the box, so it never covers the padding.
 pub const RING: f32 = 2.0;
 
-/// Complete columns of at least [`MIN_SIDE`] that fit in a grid `width` wide (its insets
+/// Complete columns of at least `min_side` that fit in a grid `width` wide (its insets
 /// included).
-pub fn columns(width: f32) -> usize {
-    (((width - 2.0 * INSET + GUTTER) / (MIN_SIDE + GUTTER)).floor() as usize).max(1)
+pub fn columns(width: f32, min_side: u32) -> usize {
+    (((width - 2.0 * INSET + GUTTER) / (min_side.max(1) as f32 + GUTTER)).floor() as usize).max(1)
 }
 
 /// A cell box's side: the row split equally between [`columns`], minus the gutters.
-pub fn side(width: f32) -> f32 {
-    let columns = columns(width) as f32;
+pub fn side(width: f32, min_side: u32) -> f32 {
+    let columns = columns(width, min_side) as f32;
     ((width - 2.0 * INSET - (columns - 1.0) * GUTTER) / columns).max(1.0)
 }
 
 /// The square the media is drawn in (and decoded at) inside a box of [`side`].
-pub fn image_side(width: f32) -> f32 {
-    inner(side(width))
+pub fn image_side(width: f32, min_side: u32) -> f32 {
+    inner(side(width, min_side))
 }
 
 /// The media square inside a box `side` wide.
@@ -100,16 +98,17 @@ pub fn viewport_key(mode: Mode) -> &'static str {
 pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
     let key = viewport_key(state.mode);
     let items = state.visible_items();
-    let columns = columns(state.grid_width);
+    let min_side = state.config.grid_min_side;
+    let columns = columns(state.grid_width, min_side);
     let rows = items.len().div_ceil(columns);
     let visible_rows = media::window(
         state.grid_viewport_h,
         state.scroll_y,
         rows,
-        media::row_height(state.grid_width),
+        media::row_height(state.grid_width, min_side),
     );
-    let side = side(state.grid_width);
-    let image_side = image_side(state.grid_width);
+    let side = side(state.grid_width, min_side);
+    let image_side = image_side(state.grid_width, min_side);
 
     let mut cells = row()
         .key(format!("{key}-cells"))
@@ -139,7 +138,7 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
         let margin = visible_rows.len();
         let built = visible_rows.start.saturating_sub(margin)..(visible_rows.end + margin);
         let selected_row = state.selected / columns;
-        let row_h = media::row_height(state.grid_width);
+        let row_h = media::row_height(state.grid_width, min_side);
         let spacer = |rows: usize| el().w_full().h(rows as f32 * row_h - GUTTER);
         let mut skipped = 0;
         for (index, item) in items.iter().enumerate() {
@@ -302,25 +301,29 @@ mod tests {
     use super::*;
 
     /// Exhaustive over every half-point width up to 8000: the column count is the most complete
-    /// columns of at least `MIN_SIDE` that fit, and the cells fill the row exactly.
+    /// columns of at least the configured minimum that fit, and the cells fill the row exactly.
     #[test]
     fn columns_are_maximal_and_cells_fill_the_row_at_every_width() {
+        let min_side = crate::config::DEFAULT_GRID_MIN_SIDE;
         for half_points in 0..=16_000u32 {
             let width = half_points as f32 / 2.0;
-            let count = columns(width);
-            let fits =
-                |n: usize| 2.0 * INSET + n as f32 * MIN_SIDE + (n - 1) as f32 * GUTTER <= width;
+            let count = columns(width, min_side);
+            let fits = |n: usize| {
+                2.0 * INSET + n as f32 * min_side as f32 + (n - 1) as f32 * GUTTER <= width
+            };
             assert!(count >= 1, "{width}");
             assert!(!fits(count + 1), "{width}: {} columns would fit", count + 1);
             if fits(1) {
                 assert!(fits(count), "{width}: {count} columns do not fit");
-                let filled = 2.0 * INSET + count as f32 * side(width) + (count - 1) as f32 * GUTTER;
+                let filled = 2.0 * INSET
+                    + count as f32 * side(width, min_side)
+                    + (count - 1) as f32 * GUTTER;
                 assert!(
                     (filled - width).abs() < 0.01,
                     "{width}: the row fills {filled}"
                 );
             }
-            assert!(image_side(width) >= 1.0, "{width}");
+            assert!(image_side(width, min_side) >= 1.0, "{width}");
         }
     }
 

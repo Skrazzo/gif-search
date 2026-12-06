@@ -245,7 +245,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   expected paths — the manifest orders a freshly copied library by mtime, so filename order is
   not the grid order.
 - Scroll deterministically with `rt.update(|_, tx| tx.scroll_to_instant("grid", 0.0,
-  media::row_height(state.grid_width)))`, then a few frames; assert `state.scroll_y` moved, the first row's
+  media::row_height(state.grid_width, min_side)))`, then a few frames; assert `state.scroll_y` moved, the first row's
   `-image` element is gone and the next row's is present.
 - Decode mode is observable: `Media::animated_paths()` and `still_paths()` list the mode last
   requested for each library path. They are recorded during `view`, before any read lands, so
@@ -271,7 +271,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   (`a_screen_needing_more_than_the_decode_budget_settles`): give `FakeSource` a `thumbnail` that
   returns `solid_bmp(url, 4096)`, a few-kilobyte RLE8 BMP that decodes to 64 MiB. Thumbnails
   decode at cell size, so run that runtime (and its `media.image` calls) at scale
-  `4096.0 / grid::image_side(width)` or the BMP shrinks to the cell. The colour comes from the URL
+  `4096.0 / grid::image_side(width, min_side)` or the BMP shrinks to the cell. The colour comes from the URL
   because Rune shares identical bytes as one decode. Two results exceed the budget; assert
   `decodes()` stays flat across further frames.
 - Animation memory (`a_large_animation_animates_at_cell_size_without_holding_every_frame`):
@@ -318,11 +318,11 @@ One integration test file per area, named after the area (`tests/config.rs`,
   guard (a portal can bypass the filter).
 - The dropped files are the shared grid (`import-grid`), so decode counts follow the media-window
   tests: for 200 files assert `requested` grew by exactly the files in
-  `media::window(grid_viewport_h, scroll_y, rows, media::row_height(grid_width))` rows (rows =
+  `media::window(grid_viewport_h, scroll_y, rows, media::row_height(grid_width, min_side))` rows (rows =
   `files.div_ceil(grid::columns(..))`), and that only the selected file is in `animated_paths()`.
   Find cells through `grid::cell_key(&state.import_items[n])`; the id is the full path, so two
   `cat.gif` from different folders get two cells.
-- Import grid images wait like home ones: `media.local_image(path, grid::image_side(width),
+- Import grid images wait like home ones: `media.local_image(path, grid::image_side(width, min_side),
   scale).wait()`, keep the handle alive across `rt.update(|_, tx| tx.instant()); rt.frame(..)`.
 - Movement and `delete` on the import grid go through the configured bindings (`press`); assert
   `state.selected`, the queue's paths, and that the removed file still exists on disk. `poll`
@@ -459,15 +459,16 @@ One integration test file per area, named after the area (`tests/config.rs`,
 
 - Fixtures are tiny real GIF/WebP files under `tests/fixtures/`; never generate them in a test
   and never call `magick`.
-- Decode through `state.media.local_image(path, grid::image_side(width), scale)` so the test shares the view's
+- Decode through `state.media.local_image(path, grid::image_side(width, min_side), scale)` so the test shares the view's
   content-keyed decode, keep the handles alive across `rt.update(|_, tx| tx.instant());
   rt.frame(..)`, then drop them. Dropping before the commit frees the decode and the view shows
   the fallback. `tx.instant()` matters: `presented()` otherwise returns an in-between spring
   rect after the pending placeholder changes size.
-- The decode size follows the window: the view passes `grid::image_side(state.grid_width)`, so a
+- The decode size follows the window: the view passes `grid::image_side(state.grid_width, state.config.grid_min_side)`, so a
   test's handle shares the view's decode only at the same width (the default `grid_width` equals
   `app::WINDOW_SIZE.0`; the shared `image_side()` is that size). Prove a view
   decode with `Media::decodes()` staying flat across the test's own request.
+- For square grid geometry, use `common::assert_square_size` to allow for Rune’s subpixel rounding.
 - Assert the painted `presented("cell-…-image")` rect against `grid::image_side(..)`: the cell always
   paints the full box with `SurfaceFit::Fit`, before and after decode, so a pending image and the
   decoded one occupy the same rect. The source aspect ratio is preserved by the framework inside
@@ -674,10 +675,10 @@ skill).
 ## Single-source linter (`tests/no_duplicated_defaults.rs`)
 
 This test scans every `tests/**/*.rs` file, `tests/common/` included, for literals copied from production
-defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `palette::DEFAULTS`,
+defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `DEFAULT_GRID_MIN_SIDE`, `palette::DEFAULTS`,
 `keybinds::DEFAULTS`, `footer::hints(&Keybinds::default(), footer::Screen::Home)`, and `app::WINDOW_SIZE`:
 
-- seeded TOML lines (`per_page = …`, role hexes, binding lines),
+- seeded TOML lines (`per_page = …`, `grid_min_side = …`, role hexes, binding lines),
 - rendered footer hints (`Enter Copy`, `H/J/K/L Move`, …),
 - the window-size pair (`1056.0, 720.0`).
 

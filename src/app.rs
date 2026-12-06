@@ -1168,7 +1168,7 @@ fn bound(state: &AppState, event: &rune::KeyEvent, action: Action) -> bool {
 fn move_selection(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let bound = |action: Action| bound(state, event, action);
     let count = state.visible_items().len();
-    let columns = grid::columns(state.grid_width);
+    let columns = grid::columns(state.grid_width, state.config.grid_min_side);
 
     let next = if bound(Action::MoveLeft) {
         Some(state.selected.saturating_sub(1))

@@ -67,13 +67,13 @@ fn queued(runtime: &Runtime<AppState>, index: usize) -> GifResult {
 
 /// The import grid's visible window, in files.
 fn visible_files(state: &AppState) -> Vec<usize> {
-    let columns = grid::columns(state.grid_width);
+    let columns = grid::columns(state.grid_width, state.config.grid_min_side);
     let rows = state.import_items.len().div_ceil(columns);
     media::window(
         state.grid_viewport_h,
         state.scroll_y,
         rows,
-        media::row_height(state.grid_width),
+        media::row_height(state.grid_width, state.config.grid_min_side),
     )
     .flat_map(|row| row * columns..((row + 1) * columns).min(state.import_items.len()))
     .collect()
@@ -422,7 +422,7 @@ fn dropped_files_show_in_shared_cells_with_name_and_size() {
     drop_paths(&mut runtime, vec![gif.clone(), text, png.clone()]);
 
     assert_eq!(runtime.state.import_items.len(), 2, "the .txt is filtered");
-    let side = grid::side(runtime.state.grid_width);
+    let side = grid::side(runtime.state.grid_width, runtime.state.config.grid_min_side);
     for (index, path) in [gif, png].iter().enumerate() {
         let item = queued(&runtime, index);
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -438,7 +438,7 @@ fn dropped_files_show_in_shared_cells_with_name_and_size() {
             "the caption reads the size from the source file"
         );
         let media_box = rect(&runtime, &grid::box_key(&item));
-        assert_eq!((media_box[2], media_box[3]), (side, side), "a square cell");
+        common::assert_square_size(media_box, side);
     }
 }
 
@@ -562,7 +562,7 @@ fn scrolling_the_import_grid_admits_the_next_row() {
     let first = queued(&runtime, 0);
     let image = media.local_image(
         first.file.as_ref().unwrap(),
-        grid::image_side(runtime.state.grid_width),
+        grid::image_side(runtime.state.grid_width, runtime.state.config.grid_min_side),
         SCALE,
     );
     image.wait().expect("fixture decodes");
@@ -573,13 +573,13 @@ fn scrolling_the_import_grid_admits_the_next_row() {
         "the first row paints"
     );
 
-    let row = media::row_height(runtime.state.grid_width);
+    let row = media::row_height(runtime.state.grid_width, runtime.state.config.grid_min_side);
     runtime.update(|_, tx: &mut rune::Tx| tx.scroll_to_instant("import-grid", 0.0, row));
     advance(&mut runtime, 4);
 
     assert!(runtime.state.scroll_y > 0.0, "the scroll is tracked");
     let after = visible_files(&runtime.state);
-    let columns = grid::columns(runtime.state.grid_width);
+    let columns = grid::columns(runtime.state.grid_width, runtime.state.config.grid_min_side);
     assert_eq!(after[0], columns, "one row scrolled");
     assert!(
         runtime.find(&image_key(&first)).is_none(),
@@ -599,7 +599,7 @@ fn the_import_grid_has_focus_and_movement_moves_a_clamped_selection() {
         "the grid has focus on the import screen"
     );
     drop_paths(&mut runtime, files(dir.path(), 6));
-    let columns = grid::columns(runtime.state.grid_width);
+    let columns = grid::columns(runtime.state.grid_width, runtime.state.config.grid_min_side);
     assert!(columns < 6, "two rows");
 
     press(&mut runtime, Action::MoveRight, 2);
@@ -615,7 +615,7 @@ fn the_import_grid_has_focus_and_movement_moves_a_clamped_selection() {
     press(&mut runtime, Action::MoveUp, 2);
     assert_eq!(runtime.state.selected, 5 - columns);
     press(&mut runtime, Action::MoveLeft, 2);
-    assert_eq!(runtime.state.selected, 4 - columns);
+    assert_eq!(runtime.state.selected, 5usize.saturating_sub(columns + 1));
 
     advance(&mut runtime, 20);
     let selected = queued(&runtime, runtime.state.selected);

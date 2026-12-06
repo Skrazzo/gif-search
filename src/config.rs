@@ -11,6 +11,8 @@ use crate::keybinds::{Action, Combo, Keybinds, Platform};
 use crate::theme::Palette;
 use crate::theme::palette;
 
+pub const DEFAULT_GRID_MIN_SIDE: u32 = 198;
+
 pub const DEFAULT_PER_PAGE: u32 = 24;
 pub const MIN_PER_PAGE: u32 = 8;
 pub const MAX_PER_PAGE: u32 = 50;
@@ -20,6 +22,7 @@ pub const MAX_PER_PAGE: u32 = 50;
 pub struct Config {
     pub api_key: Option<String>,
     pub per_page: u32,
+    pub grid_min_side: u32,
     /// Optional, never seeded; resolved to a directory by [`crate::library::paths`].
     pub library_path: Option<String>,
     pub colors: Palette,
@@ -31,6 +34,7 @@ impl Default for Config {
         Self {
             api_key: None,
             per_page: DEFAULT_PER_PAGE,
+            grid_min_side: DEFAULT_GRID_MIN_SIDE,
             library_path: None,
             colors: Palette::default(),
             keybinds: Keybinds::default(),
@@ -235,6 +239,7 @@ fn default_combos_item(combos: &[&str]) -> Item {
 fn default_document() -> DocumentMut {
     let mut document = DocumentMut::new();
     document["per_page"] = value(DEFAULT_PER_PAGE as i64);
+    document["grid_min_side"] = value(DEFAULT_GRID_MIN_SIDE as i64);
 
     let mut colors = empty_table("\n");
     for (role, hex) in palette::DEFAULTS {
@@ -255,6 +260,11 @@ fn default_document() -> DocumentMut {
 /// changed and therefore needs writing.
 fn seed(document: &mut DocumentMut, path: &Path) -> Result<bool, ConfigError> {
     let mut changed = false;
+
+    if !document.contains_key("grid_min_side") {
+        document["grid_min_side"] = value(DEFAULT_GRID_MIN_SIDE as i64);
+        changed = true;
+    }
 
     match document.get("per_page") {
         None => {
@@ -335,6 +345,17 @@ fn read_config(
             expected: "an integer",
         })? as u32;
 
+    let grid_min_side = document
+        .get("grid_min_side")
+        .and_then(Item::as_integer)
+        .and_then(|side| u32::try_from(side).ok())
+        .filter(|&side| side > 0)
+        .ok_or_else(|| ConfigError::InvalidValue {
+            path: path.to_path_buf(),
+            key: "grid_min_side".to_string(),
+            expected: "a positive 32-bit integer",
+        })?;
+
     let file_key = match document.get("api_key") {
         None => None,
         Some(item) => Some(
@@ -370,6 +391,7 @@ fn read_config(
     Ok(Config {
         api_key,
         per_page,
+        grid_min_side,
         library_path,
         colors,
         keybinds,

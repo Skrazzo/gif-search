@@ -11,7 +11,7 @@ use std::path::Path;
 
 use common::{relative_to_manifest, rust_sources};
 use gif_search::app::WINDOW_SIZE;
-use gif_search::config::DEFAULT_PER_PAGE;
+use gif_search::config::{DEFAULT_GRID_MIN_SIDE, DEFAULT_PER_PAGE};
 use gif_search::keybinds::{self, Keybinds};
 use gif_search::theme::palette;
 use gif_search::ui::footer;
@@ -33,10 +33,16 @@ fn test_sources() -> Vec<(String, String)> {
 
 /// Every literal a test must derive from its source instead of copying.
 fn forbidden_defaults() -> Vec<(String, String)> {
-    let mut out = vec![(
-        "the default page size".to_string(),
-        format!("per_page = {DEFAULT_PER_PAGE}"),
-    )];
+    let mut out = vec![
+        (
+            "the default page size".to_string(),
+            format!("per_page = {DEFAULT_PER_PAGE}"),
+        ),
+        (
+            "the default grid minimum side".to_string(),
+            format!("grid_min_side = {DEFAULT_GRID_MIN_SIDE}"),
+        ),
+    ];
 
     for (role, hex) in palette::DEFAULTS {
         out.push((format!("the default {role:?} colour"), hex.to_string()));
