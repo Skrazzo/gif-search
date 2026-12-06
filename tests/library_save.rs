@@ -1,113 +1,20 @@
 //! GIF save pipeline: copy-tier fetch, threshold compression and failure fallbacks.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::Duration;
 
-use gif_search::command::{CommandError, CommandRunner};
+use common::{ActionKind, DownloadSource, TestRunner};
+use gif_search::command::CommandError;
 use gif_search::imaging::MAGICK_TIMEOUT;
-use gif_search::klipy::{GifResult, GifSource, KlipyError, Media, Page};
+use gif_search::klipy::{GifResult, KlipyError, Media};
 use gif_search::library::{
     COMPRESS_COLORS, COMPRESS_FUZZ, COMPRESS_MAX_WIDTH, Kind, Library, MAX_GIF_BYTES,
     STRONG_COMPRESS_ABOVE_BYTES, STRONG_COMPRESS_COLORS, STRONG_COMPRESS_FUZZ,
-    STRONG_COMPRESS_MAX_WIDTH, Source, save_gif,
+    STRONG_COMPRESS_MAX_WIDTH, Source, save,
 };
-
-#[derive(Clone)]
-enum Action {
-    Write(Vec<u8>),
-    Fail(CommandError),
-}
-
-struct TestRunner {
-    calls: RefCell<Vec<(String, Vec<String>)>>,
-    /// The timeout each call was given, in call order.
-    timeouts: RefCell<Vec<Duration>>,
-    /// One action per call; the last one repeats.
-    actions: RefCell<VecDeque<Action>>,
-}
-
-impl TestRunner {
-    fn new(action: Action) -> Rc<Self> {
-        Self::sequence(vec![action])
-    }
-
-    fn sequence(actions: Vec<Action>) -> Rc<Self> {
-        Rc::new(Self {
-            calls: RefCell::new(Vec::new()),
-            timeouts: RefCell::new(Vec::new()),
-            actions: RefCell::new(actions.into()),
-        })
-    }
-
-    fn calls(&self) -> Vec<(String, Vec<String>)> {
-        self.calls.borrow().clone()
-    }
-}
-
-impl CommandRunner for TestRunner {
-    fn run(
-        &self,
-        program: &str,
-        args: &[String],
-        _stdin: &[u8],
-        timeout: Duration,
-    ) -> Result<(), CommandError> {
-        self.timeouts.borrow_mut().push(timeout);
-        self.calls
-            .borrow_mut()
-            .push((program.to_string(), args.to_vec()));
-        let mut actions = self.actions.borrow_mut();
-        let action = if actions.len() > 1 {
-            actions.pop_front().unwrap()
-        } else {
-            actions[0].clone()
-        };
-        match action {
-            Action::Write(bytes) => {
-                let output = args.last().expect("output argument");
-                fs::write(output, bytes).unwrap();
-                Ok(())
-            }
-            Action::Fail(error) => Err(error),
-        }
-    }
-}
-
-struct FakeSource {
-    downloads: RefCell<Vec<String>>,
-    response: RefCell<Result<Vec<u8>, KlipyError>>,
-}
-
-impl FakeSource {
-    fn new(bytes: Vec<u8>) -> Self {
-        Self {
-            downloads: RefCell::new(Vec::new()),
-            response: RefCell::new(Ok(bytes)),
-        }
-    }
-
-    fn failing(error: KlipyError) -> Self {
-        Self {
-            downloads: RefCell::new(Vec::new()),
-            response: RefCell::new(Err(error)),
-        }
-    }
-}
-
-impl GifSource for FakeSource {
-    fn search(&self, _query: &str, _page: u32, _per_page: u32) -> Result<Page, KlipyError> {
-        Ok(Page::default())
-    }
-
-    fn download(&self, url: &str) -> Result<Vec<u8>, KlipyError> {
-        self.downloads.borrow_mut().push(url.to_string());
-        self.response.borrow().clone()
-    }
-}
 
 fn result_at(id: &str, url: &str) -> GifResult {
     GifResult {
@@ -157,11 +64,19 @@ fn no_temp_files(library: &Library) {
 fn the_copy_tier_is_fetched_and_a_small_file_is_stored_verbatim() {
     let (_dir, mut library) = library();
     let bytes = b"small gif bytes".to_vec();
-    let source = FakeSource::new(bytes.clone());
-    let runner = TestRunner::new(Action::Write(Vec::new()));
+    let source = DownloadSource::new(bytes.clone());
+    let runner = TestRunner::new(ActionKind::Write(Vec::new()));
     let result = result_at("small", "https://example.test/md.gif");
 
-    let entry = save_gif(&mut library, &source, &result, runner.as_ref(), 1).unwrap();
+    let entry = save(
+        Kind::Gif,
+        &mut library,
+        &source,
+        &result,
+        runner.as_ref(),
+        1,
+    )
+    .unwrap();
 
     assert_eq!(*source.downloads.borrow(), ["https://example.test/md.gif"]);
     assert_eq!(saved_bytes(&library, "small"), bytes);
@@ -176,11 +91,19 @@ fn the_copy_tier_is_fetched_and_a_small_file_is_stored_verbatim() {
 fn a_large_file_runs_the_documented_magick_command_once() {
     let (_dir, mut library) = library();
     let original = vec![b'x'; MAX_GIF_BYTES as usize + 1];
-    let source = FakeSource::new(original);
-    let runner = TestRunner::new(Action::Write(b"compressed".to_vec()));
+    let source = DownloadSource::new(original);
+    let runner = TestRunner::new(ActionKind::Write(b"compressed".to_vec()));
     let result = result_at("large", "https://example.test/md.gif");
 
-    save_gif(&mut library, &source, &result, runner.as_ref(), 1).unwrap();
+    save(
+        Kind::Gif,
+        &mut library,
+        &source,
+        &result,
+        runner.as_ref(),
+        1,
+    )
+    .unwrap();
 
     let calls = runner.calls();
     assert_eq!(calls.len(), 1);
@@ -210,15 +133,23 @@ fn a_large_file_runs_the_documented_magick_command_once() {
 fn compression_failure_keeps_the_original_and_still_saves() {
     let (_dir, mut library) = library();
     let original = vec![b'o'; MAX_GIF_BYTES as usize + 1];
-    let source = FakeSource::new(original.clone());
-    let runner = TestRunner::new(Action::Fail(CommandError::Failed {
+    let source = DownloadSource::new(original.clone());
+    let runner = TestRunner::new(ActionKind::Fail(CommandError::Failed {
         program: "magick".to_string(),
         status: 1,
         stderr: "no decode delegate".to_string(),
     }));
     let result = result_at("failed", "https://example.test/md.gif");
 
-    let entry = save_gif(&mut library, &source, &result, runner.as_ref(), 1).unwrap();
+    let entry = save(
+        Kind::Gif,
+        &mut library,
+        &source,
+        &result,
+        runner.as_ref(),
+        1,
+    )
+    .unwrap();
 
     assert_eq!(saved_bytes(&library, "failed"), original);
     assert_eq!(entry.id, "failed");
@@ -237,17 +168,25 @@ fn a_larger_or_empty_output_keeps_the_original() {
     for (id, action) in [
         (
             "larger",
-            Action::Write(vec![b'l'; MAX_GIF_BYTES as usize + 10]),
+            ActionKind::Write(vec![b'l'; MAX_GIF_BYTES as usize + 10]),
         ),
-        ("empty", Action::Write(Vec::new())),
+        ("empty", ActionKind::Write(Vec::new())),
     ] {
         let (_dir, mut library) = library();
         let original = vec![b'o'; MAX_GIF_BYTES as usize + 1];
-        let source = FakeSource::new(original.clone());
+        let source = DownloadSource::new(original.clone());
         let runner = TestRunner::new(action);
         let result = result_at(id, "https://example.test/md.gif");
 
-        save_gif(&mut library, &source, &result, runner.as_ref(), 1).unwrap();
+        save(
+            Kind::Gif,
+            &mut library,
+            &source,
+            &result,
+            runner.as_ref(),
+            1,
+        )
+        .unwrap();
 
         assert_eq!(saved_bytes(&library, id), original, "{id}");
         assert!(failed_flag(&library, id), "{id}");
@@ -259,14 +198,22 @@ fn a_larger_or_empty_output_keeps_the_original() {
 fn a_timeout_keeps_the_original() {
     let (_dir, mut library) = library();
     let original = vec![b't'; MAX_GIF_BYTES as usize + 1];
-    let source = FakeSource::new(original.clone());
-    let runner = TestRunner::new(Action::Fail(CommandError::Timeout {
+    let source = DownloadSource::new(original.clone());
+    let runner = TestRunner::new(ActionKind::Fail(CommandError::Timeout {
         program: "magick".to_string(),
         timeout: Duration::from_secs(1),
     }));
     let result = result_at("timeout", "https://example.test/md.gif");
 
-    save_gif(&mut library, &source, &result, runner.as_ref(), 1).unwrap();
+    save(
+        Kind::Gif,
+        &mut library,
+        &source,
+        &result,
+        runner.as_ref(),
+        1,
+    )
+    .unwrap();
 
     assert_eq!(saved_bytes(&library, "timeout"), original);
     assert!(failed_flag(&library, "timeout"));
@@ -277,12 +224,13 @@ const BIG_ORIGINAL: usize = STRONG_COMPRESS_ABOVE_BYTES as usize + 100;
 
 /// Saves a [`BIG_ORIGINAL`]-byte GIF whose first pass does `first` and whose later passes do
 /// `second`; returns the stored bytes, the magick calls and the stored `compression_failed`.
-fn save_big(first: Action, second: Action) -> (Vec<u8>, Vec<(String, Vec<String>)>, bool) {
+fn save_big(first: ActionKind, second: ActionKind) -> (Vec<u8>, Vec<(String, Vec<String>)>, bool) {
     let (_dir, mut library) = library();
-    let source = FakeSource::new(vec![b'o'; BIG_ORIGINAL]);
+    let source = DownloadSource::new(vec![b'o'; BIG_ORIGINAL]);
     let runner = TestRunner::sequence(vec![first, second]);
 
-    save_gif(
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("big", "https://example.test/big.gif"),
@@ -300,8 +248,11 @@ fn save_big(first: Action, second: Action) -> (Vec<u8>, Vec<(String, Vec<String>
 }
 
 /// [`save_big`] with a first pass that writes `first_len` bytes.
-fn save_with_two_passes(first_len: usize, second: Action) -> (Vec<u8>, Vec<(String, Vec<String>)>) {
-    let (saved, calls, failed) = save_big(Action::Write(vec![b'f'; first_len]), second);
+fn save_with_two_passes(
+    first_len: usize,
+    second: ActionKind,
+) -> (Vec<u8>, Vec<(String, Vec<String>)>) {
+    let (saved, calls, failed) = save_big(ActionKind::Write(vec![b'f'; first_len]), second);
     assert!(!failed, "the first pass beat the original");
     (saved, calls)
 }
@@ -322,20 +273,20 @@ fn magick_timeout() -> CommandError {
 }
 
 /// First-pass outcomes that do not beat a [`BIG_ORIGINAL`]: larger, equal, empty, error, timeout.
-fn failed_first_passes() -> [(&'static str, Action); 5] {
+fn failed_first_passes() -> [(&'static str, ActionKind); 5] {
     [
-        ("larger", Action::Write(vec![b'l'; BIG_ORIGINAL + 1])),
-        ("equal", Action::Write(vec![b'e'; BIG_ORIGINAL])),
-        ("empty", Action::Write(Vec::new())),
-        ("error", Action::Fail(magick_error())),
-        ("timeout", Action::Fail(magick_timeout())),
+        ("larger", ActionKind::Write(vec![b'l'; BIG_ORIGINAL + 1])),
+        ("equal", ActionKind::Write(vec![b'e'; BIG_ORIGINAL])),
+        ("empty", ActionKind::Write(Vec::new())),
+        ("error", ActionKind::Fail(magick_error())),
+        ("timeout", ActionKind::Fail(magick_timeout())),
     ]
 }
 
 #[test]
 fn a_failed_first_pass_on_a_gif_over_the_strong_threshold_runs_the_strong_pass_from_the_original() {
     for (case, first) in failed_first_passes() {
-        let (saved, calls, failed) = save_big(first, Action::Write(b"strong".to_vec()));
+        let (saved, calls, failed) = save_big(first, ActionKind::Write(b"strong".to_vec()));
 
         assert_eq!(saved, b"strong", "{case}");
         assert!(!failed, "{case}: the strong pass beat the original");
@@ -359,11 +310,11 @@ fn a_failed_first_pass_on_a_gif_over_the_strong_threshold_runs_the_strong_pass_f
 fn when_neither_pass_beats_the_original_it_is_kept_and_flagged() {
     for (case, first) in failed_first_passes() {
         for (second_case, second) in [
-            ("larger", Action::Write(vec![b's'; BIG_ORIGINAL + 1])),
-            ("equal", Action::Write(vec![b's'; BIG_ORIGINAL])),
-            ("empty", Action::Write(Vec::new())),
-            ("error", Action::Fail(magick_error())),
-            ("timeout", Action::Fail(magick_timeout())),
+            ("larger", ActionKind::Write(vec![b's'; BIG_ORIGINAL + 1])),
+            ("equal", ActionKind::Write(vec![b's'; BIG_ORIGINAL])),
+            ("empty", ActionKind::Write(Vec::new())),
+            ("error", ActionKind::Fail(magick_error())),
+            ("timeout", ActionKind::Fail(magick_timeout())),
         ] {
             let (saved, calls, failed) = save_big(first.clone(), second);
 
@@ -378,7 +329,7 @@ const OVER_STRONG: usize = STRONG_COMPRESS_ABOVE_BYTES as usize + 1;
 
 #[test]
 fn a_first_pass_still_too_big_is_redone_from_the_original_with_stronger_settings() {
-    let (saved, calls) = save_with_two_passes(OVER_STRONG, Action::Write(b"strong".to_vec()));
+    let (saved, calls) = save_with_two_passes(OVER_STRONG, ActionKind::Write(b"strong".to_vec()));
 
     assert_eq!(saved, b"strong");
     assert_eq!(calls.len(), 2);
@@ -398,7 +349,7 @@ fn a_first_pass_still_too_big_is_redone_from_the_original_with_stronger_settings
 #[test]
 fn a_first_pass_at_the_strong_threshold_runs_no_second_pass() {
     let first_len = STRONG_COMPRESS_ABOVE_BYTES as usize;
-    let (saved, calls) = save_with_two_passes(first_len, Action::Write(b"strong".to_vec()));
+    let (saved, calls) = save_with_two_passes(first_len, ActionKind::Write(b"strong".to_vec()));
 
     assert_eq!(saved, vec![b'f'; first_len]);
     assert_eq!(calls.len(), 1);
@@ -417,7 +368,7 @@ fn a_failed_or_timed_out_second_pass_keeps_the_first_pass_result() {
             timeout: Duration::from_secs(1),
         },
     ] {
-        let (saved, calls) = save_with_two_passes(OVER_STRONG, Action::Fail(error));
+        let (saved, calls) = save_with_two_passes(OVER_STRONG, ActionKind::Fail(error));
 
         assert_eq!(saved, vec![b'f'; OVER_STRONG]);
         assert_eq!(calls.len(), 2);
@@ -431,7 +382,7 @@ fn a_second_pass_that_is_not_smaller_or_is_empty_keeps_the_first_pass_result() {
         vec![b's'; OVER_STRONG + 1],
         Vec::new(),
     ] {
-        let (saved, calls) = save_with_two_passes(OVER_STRONG, Action::Write(second));
+        let (saved, calls) = save_with_two_passes(OVER_STRONG, ActionKind::Write(second));
 
         assert_eq!(saved, vec![b'f'; OVER_STRONG]);
         assert_eq!(calls.len(), 2);
@@ -441,9 +392,10 @@ fn a_second_pass_that_is_not_smaller_or_is_empty_keeps_the_first_pass_result() {
 #[test]
 fn the_new_entry_lands_at_the_front_with_its_metadata() {
     let (_dir, mut library) = library();
-    let source = FakeSource::new(b"one".to_vec());
-    let runner = TestRunner::new(Action::Write(Vec::new()));
-    save_gif(
+    let source = DownloadSource::new(b"one".to_vec());
+    let runner = TestRunner::new(ActionKind::Write(Vec::new()));
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("first", "https://example.test/1.gif"),
@@ -451,7 +403,8 @@ fn the_new_entry_lands_at_the_front_with_its_metadata() {
         1,
     )
     .unwrap();
-    save_gif(
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("second", "https://example.test/2.gif"),
@@ -472,10 +425,11 @@ fn a_download_failure_leaves_the_library_unchanged() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
-    let source = FakeSource::failing(KlipyError::message("network down"));
-    let runner = TestRunner::new(Action::Write(Vec::new()));
+    let source = DownloadSource::failing(KlipyError::message("network down"));
+    let runner = TestRunner::new(ActionKind::Write(Vec::new()));
 
-    let error = save_gif(
+    let error = save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("down", "https://example.test/md.gif"),
@@ -496,9 +450,10 @@ fn a_download_failure_leaves_the_library_unchanged() {
 #[test]
 fn re_saving_an_id_does_not_duplicate_or_download_again() {
     let (_dir, mut library) = library();
-    let source = FakeSource::new(b"original".to_vec());
-    let runner = TestRunner::new(Action::Write(Vec::new()));
-    save_gif(
+    let source = DownloadSource::new(b"original".to_vec());
+    let runner = TestRunner::new(ActionKind::Write(Vec::new()));
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("cached", "https://example.test/one.gif"),
@@ -506,7 +461,8 @@ fn re_saving_an_id_does_not_duplicate_or_download_again() {
         1,
     )
     .unwrap();
-    save_gif(
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("other", "https://example.test/two.gif"),
@@ -515,7 +471,8 @@ fn re_saving_an_id_does_not_duplicate_or_download_again() {
     )
     .unwrap();
 
-    save_gif(
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("cached", "https://example.test/three.gif"),
@@ -540,10 +497,11 @@ fn re_saving_an_id_does_not_duplicate_or_download_again() {
 fn the_threshold_is_a_production_constant_and_small_means_no_magick() {
     let (_dir, mut library) = library();
     let at_threshold = vec![b'x'; MAX_GIF_BYTES as usize];
-    let source = FakeSource::new(at_threshold.clone());
-    let runner = TestRunner::new(Action::Write(Vec::new()));
+    let source = DownloadSource::new(at_threshold.clone());
+    let runner = TestRunner::new(ActionKind::Write(Vec::new()));
 
-    save_gif(
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("edge", "https://example.test/edge.gif"),
@@ -582,13 +540,14 @@ fn the_compression_passes_use_the_spec_settings() {
 #[test]
 fn each_compression_pass_gets_the_full_magick_timeout() {
     let (_dir, mut library) = library();
-    let source = FakeSource::new(vec![b'o'; BIG_ORIGINAL]);
+    let source = DownloadSource::new(vec![b'o'; BIG_ORIGINAL]);
     let runner = TestRunner::sequence(vec![
-        Action::Write(vec![b'f'; OVER_STRONG]),
-        Action::Write(b"strong".to_vec()),
+        ActionKind::Write(vec![b'f'; OVER_STRONG]),
+        ActionKind::Write(b"strong".to_vec()),
     ]);
 
-    save_gif(
+    save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("big", "https://example.test/big.gif"),
@@ -597,16 +556,20 @@ fn each_compression_pass_gets_the_full_magick_timeout() {
     )
     .unwrap();
 
-    assert_eq!(*runner.timeouts.borrow(), [MAGICK_TIMEOUT, MAGICK_TIMEOUT]);
+    assert_eq!(
+        *runner.timeouts.lock().unwrap(),
+        [MAGICK_TIMEOUT, MAGICK_TIMEOUT]
+    );
 }
 
 #[test]
 fn an_empty_copy_url_fails_without_downloading() {
     let (_dir, mut library) = library();
-    let source = FakeSource::new(b"unused".to_vec());
-    let runner = TestRunner::new(Action::Write(Vec::new()));
+    let source = DownloadSource::new(b"unused".to_vec());
+    let runner = TestRunner::new(ActionKind::Write(Vec::new()));
 
-    let error = save_gif(
+    let error = save(
+        Kind::Gif,
         &mut library,
         &source,
         &result_at("blank", ""),

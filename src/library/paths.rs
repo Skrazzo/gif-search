@@ -158,3 +158,29 @@ fn is_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".write-probe-{}", std::process::id()));
     fs::File::create(&probe).is_ok() && fs::remove_file(&probe).is_ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Lexical normalisation of an absolute path leaves no `.` or `..`, never climbs above
+        /// the root, is idempotent, and `x/..` cancels.
+        #[test]
+        fn normalising_an_absolute_path_removes_every_dot_component(
+            parts in prop::collection::vec(prop_oneof!["[a-c]{1,2}", Just(".".into()), Just("..".into())], 0..8),
+            extra in "[a-c]{1,2}",
+        ) {
+            let path: PathBuf = std::iter::once("/".to_string()).chain(parts).collect();
+            let normal = normalize(path.clone());
+            prop_assert!(normal.is_absolute());
+            prop_assert!(
+                normal.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))),
+                "{normal:?}"
+            );
+            prop_assert_eq!(normalize(normal.clone()), normal.clone());
+            prop_assert_eq!(normalize(path.join(&extra).join("..")), normal);
+        }
+    }
+}

@@ -6,7 +6,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +13,6 @@ use serde::{Deserialize, Serialize};
 pub const MANIFEST_NAME: &str = "manifest.json";
 /// Current manifest schema version.
 pub const VERSION: u32 = 1;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Which media variant an entry is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +121,10 @@ impl Manifest {
             })?;
         }
 
-        let temp = temp_path(path);
+        let temp = super::temp_path(
+            path.parent().unwrap_or(Path::new("")),
+            &super::tmp_label(path),
+        );
         let result = writer(&temp, &bytes)
             .map_err(|source| ManifestError::Write {
                 path: path.to_path_buf(),
@@ -175,15 +175,6 @@ impl Manifest {
     pub fn insert_front(&mut self, entry: Entry) {
         self.entries.insert(0, entry);
     }
-}
-
-fn temp_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "manifest".to_string());
-    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".{name}.{}.{unique}.tmp", std::process::id()))
 }
 
 /// A manifest problem that must reach the user with the file path.

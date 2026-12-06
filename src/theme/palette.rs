@@ -64,3 +64,22 @@ pub fn to_rgb8(color: Color) -> (u8, u8, u8) {
     let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex from Color");
     (channel(1), channel(3), channel(5))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A configured hex survives the trip through Rune's linear colour, so the config, the hints
+    /// and `to_rgb8` all see the value the user wrote. Rune decodes and encodes each channel on
+    /// its own with one function (`rune::color::hex`, `Color::hex`), so every byte value in every
+    /// position is the whole domain: this is exhaustive, not a sample.
+    #[test]
+    fn every_hex_colour_round_trips() {
+        for value in 0..=255u32 {
+            for shift in [16, 8, 0] {
+                let hex = format!("#{:06x}", value << shift);
+                assert_eq!(to_hex(parse_hex(&hex).unwrap()), hex);
+            }
+        }
+    }
+}

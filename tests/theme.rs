@@ -1,7 +1,10 @@
 //! Colour parsing, role overrides and rejecting invalid hex values.
 
+mod common;
+
 use std::fs;
 
+use common::{config_file, element, no_env};
 use gif_search::app::{self, AppState, DeleteArm, Mode, view};
 use gif_search::config::{Config, ConfigError};
 use gif_search::klipy::GifResult;
@@ -10,18 +13,6 @@ use gif_search::theme::Palette;
 use gif_search::theme::palette::{parse_hex, to_hex, to_rgb8};
 use gif_search::ui::modal::Modal;
 use rune::{Env, Runtime, TextEdit};
-use tempfile::TempDir;
-
-fn no_env(_: &str) -> Option<String> {
-    None
-}
-
-fn fixture(contents: &str) -> (TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    fs::write(&path, contents).unwrap();
-    (dir, path)
-}
 
 #[test]
 fn six_digit_hex_parses_to_rgb_and_round_trips_lowercase() {
@@ -41,7 +32,7 @@ fn uppercase_hex_is_accepted_and_normalised() {
 #[test]
 fn invalid_hex_is_rejected_naming_role_and_value() {
     for value in ["#12345", "red", "#GGGGGG", "#12345678", "#"] {
-        let (_dir, path) = fixture(&format!("[colors]\naccent = \"{value}\"\n"));
+        let (_dir, path) = config_file(&format!("[colors]\naccent = \"{value}\"\n"));
 
         let err = Config::load_with_env(&path, &no_env).unwrap_err();
 
@@ -70,7 +61,7 @@ fn invalid_hex_is_rejected_naming_role_and_value() {
 
 #[test]
 fn every_role_override_reaches_the_view() {
-    let (_dir, path) = fixture(
+    let (_dir, path) = config_file(
         "[colors]\n\
          background = \"#101010\"\n\
          surface = \"#202020\"\n\
@@ -133,13 +124,6 @@ fn render(state: AppState) -> Runtime<AppState> {
     rt.frame(0.0);
     rt.frame(0.0);
     rt
-}
-
-fn element(rt: &Runtime<AppState>, key: &str) -> rune::ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some(key))
-        .unwrap_or_else(|| panic!("element {key:?} exists"))
 }
 
 fn text_colour(rt: &Runtime<AppState>, label: &str) -> Option<rune::Color> {
@@ -269,7 +253,7 @@ fn the_modal_paints_roles_from_the_config() {
 #[test]
 fn seeding_inserts_only_missing_roles_and_keeps_comments() {
     let original = "[colors]\n# chosen accent\naccent = \"#010203\"\n";
-    let (_dir, path) = fixture(original);
+    let (_dir, path) = config_file(original);
 
     let config = Config::load_with_env(&path, &no_env).unwrap();
 

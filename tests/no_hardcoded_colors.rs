@@ -2,7 +2,11 @@
 //!
 //! This is a test, not a separate tool: `just lint` runs it by name.
 
+mod common;
+
 use std::path::{Path, PathBuf};
+
+use common::{mask_comments, relative_to_manifest, rust_sources, src_dir};
 
 /// Exactly one file may contain colour literals.
 const EXEMPT: &[&str] = &["src/theme/palette.rs"];
@@ -12,39 +16,6 @@ struct Finding {
     path: PathBuf,
     line: usize,
     literal: String,
-}
-
-fn src_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
-}
-
-/// Every `.rs` file under `src/`, recursively, in deterministic order.
-fn rust_sources(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-
-    while let Some(current) = stack.pop() {
-        let entries = std::fs::read_dir(&current)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", current.display()));
-        for entry in entries {
-            let path = entry.expect("directory entry").path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
-                out.push(path);
-            }
-        }
-    }
-
-    out.sort();
-    out
-}
-
-fn relative_to_manifest(path: &Path) -> String {
-    path.strip_prefix(env!("CARGO_MANIFEST_DIR"))
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 fn is_exempt(path: &Path) -> bool {
@@ -123,82 +94,6 @@ fn findings_in(path: &Path, source: &str) -> Vec<Finding> {
     }
 
     findings
-}
-
-/// Replaces `//` and `/* */` comments with spaces, preserving line breaks and columns.
-fn mask_comments(source: &str) -> String {
-    let chars: Vec<char> = source.chars().collect();
-    let mut out = String::with_capacity(source.len());
-    let mut index = 0;
-    let mut in_block = false;
-    let mut block_depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    while index < chars.len() {
-        let c = chars[index];
-        let next = chars.get(index + 1).copied();
-
-        if in_block {
-            if c == '*' && next == Some('/') {
-                block_depth -= 1;
-                out.push_str("  ");
-                index += 2;
-                if block_depth == 0 {
-                    in_block = false;
-                }
-                continue;
-            }
-            if c == '/' && next == Some('*') {
-                block_depth += 1;
-                out.push_str("  ");
-                index += 2;
-                continue;
-            }
-            out.push(if c == '\n' { '\n' } else { ' ' });
-            index += 1;
-            continue;
-        }
-
-        if in_string {
-            out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            index += 1;
-            continue;
-        }
-
-        match (c, next) {
-            ('/', Some('/')) => {
-                while index < chars.len() && chars[index] != '\n' {
-                    out.push(' ');
-                    index += 1;
-                }
-            }
-            ('/', Some('*')) => {
-                in_block = true;
-                block_depth = 1;
-                out.push_str("  ");
-                index += 2;
-            }
-            ('"', _) => {
-                in_string = true;
-                out.push(c);
-                index += 1;
-            }
-            _ => {
-                out.push(c);
-                index += 1;
-            }
-        }
-    }
-
-    out
 }
 
 #[test]

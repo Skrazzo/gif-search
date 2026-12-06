@@ -1,23 +1,14 @@
 //! Config file: creation, seeding, clamping, environment precedence and errors.
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
+use common::{config_file, no_env};
 use gif_search::config::{self, Config, ConfigError, DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE};
 use gif_search::keybinds::{self, Action, Combo, Keybinds};
 use gif_search::theme::palette;
-use tempfile::TempDir;
-
-fn fixture(contents: &str) -> (TempDir, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.toml");
-    fs::write(&path, contents).unwrap();
-    (dir, path)
-}
-
-fn no_env(_: &str) -> Option<String> {
-    None
-}
 
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap()
@@ -78,7 +69,7 @@ fn missing_parent_directories_are_created() {
 
 #[test]
 fn env_api_key_beats_the_file_and_is_never_written() {
-    let (_dir, path) = fixture("api_key = \"file-key\"\n");
+    let (_dir, path) = config_file("api_key = \"file-key\"\n");
     let env = |name: &str| (name == "KLIPY_API_KEY").then(|| "env-key".to_string());
 
     let config = Config::load_with_env(&path, &env).unwrap();
@@ -95,7 +86,7 @@ fn env_api_key_beats_the_file_and_is_never_written() {
 #[test]
 fn a_blank_api_key_in_the_file_counts_as_missing() {
     for blank in ["", "   "] {
-        let (_dir, path) = fixture(&format!("api_key = \"{blank}\"\n"));
+        let (_dir, path) = config_file(&format!("api_key = \"{blank}\"\n"));
 
         let config = Config::load_with_env(&path, &no_env).unwrap();
 
@@ -105,7 +96,7 @@ fn a_blank_api_key_in_the_file_counts_as_missing() {
 
 #[test]
 fn missing_per_page_is_inserted_with_the_default() {
-    let (_dir, path) = fixture("api_key = \"k\"\n");
+    let (_dir, path) = config_file("api_key = \"k\"\n");
 
     let config = Config::load_with_env(&path, &no_env).unwrap();
 
@@ -115,14 +106,14 @@ fn missing_per_page_is_inserted_with_the_default() {
 
 #[test]
 fn per_page_is_clamped_and_the_clamped_value_persisted() {
-    let (_dir, low) = fixture("per_page = 1\n");
+    let (_dir, low) = config_file("per_page = 1\n");
     assert_eq!(
         Config::load_with_env(&low, &no_env).unwrap().per_page,
         MIN_PER_PAGE
     );
     assert!(read(&low).contains(&format!("per_page = {MIN_PER_PAGE}")));
 
-    let (_dir, high) = fixture("per_page = 999\n");
+    let (_dir, high) = config_file("per_page = 999\n");
     assert_eq!(
         Config::load_with_env(&high, &no_env).unwrap().per_page,
         MAX_PER_PAGE
@@ -145,7 +136,7 @@ custom = \"#123456\"
 [keybinds]
 copy = \"ctrl+k\"
 ";
-    let (_dir, path) = fixture(original);
+    let (_dir, path) = config_file(original);
 
     let config = Config::load_with_env(&path, &no_env).unwrap();
 
@@ -185,7 +176,7 @@ copy = \"ctrl+k\"
 #[test]
 fn malformed_toml_is_an_error_and_leaves_the_file_untouched() {
     let broken = "per_page = = 24\n";
-    let (_dir, path) = fixture(broken);
+    let (_dir, path) = config_file(broken);
 
     let err = Config::load_with_env(&path, &no_env).unwrap_err();
 
@@ -195,7 +186,7 @@ fn malformed_toml_is_an_error_and_leaves_the_file_untouched() {
 
 #[test]
 fn wrong_per_page_type_is_an_error_not_a_silent_default() {
-    let (_dir, path) = fixture("per_page = \"24\"\n");
+    let (_dir, path) = config_file("per_page = \"24\"\n");
 
     let err = Config::load_with_env(&path, &no_env).unwrap_err();
 
@@ -207,7 +198,7 @@ fn wrong_per_page_type_is_an_error_not_a_silent_default() {
 
 #[test]
 fn two_loads_in_a_row_are_stable() {
-    let (_dir, path) = fixture("# keep\nunknown = 1\n");
+    let (_dir, path) = config_file("# keep\nunknown = 1\n");
 
     let first = Config::load_with_env(&path, &no_env).unwrap();
     let after_first = read(&path);
@@ -221,7 +212,7 @@ fn two_loads_in_a_row_are_stable() {
 
 #[test]
 fn a_config_without_the_rename_binding_gets_its_default_filled_in() {
-    let (_dir, path) = fixture("[keybinds]\ncopy = \"ctrl+k\"\n");
+    let (_dir, path) = config_file("[keybinds]\ncopy = \"ctrl+k\"\n");
 
     let config = Config::load_with_env(&path, &no_env).unwrap();
 

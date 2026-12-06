@@ -87,6 +87,25 @@ Read `mutants.out/missed.txt`. (`/mutants.out` is gitignored; it is never commit
 - `/review-commit <sha>` runs the full review: mutants, a test and spec review, and a
   targeted code pass.
 
+## Property tests
+
+Invariants the code relies on without stating them are checked with `proptest` (dev-dependency):
+cross-module ones in `tests/properties.rs`, private helpers in their module's `#[cfg(test)]`.
+
+- `library_operations_keep_every_invariant` is model-based: random add/rename/delete/bump/reopen
+  sequences, checked after every step against the directory, the reopened manifest and a model of
+  each entry's bytes in recency order. Extend `Op` when the library gains an operation.
+- Random sampling misses rare values: `any::<char>()` practically never yields `←`, so the
+  macOS glyph collision went unseen at 1,000 cases. Over a small domain, enumerate instead
+  (`all_combos()` × `all_events()`, every half-point grid width, every byte of each hex channel) — that is a
+  proof over that domain, not a sample.
+- Generators lean towards collisions: tiny alphabets (`[ab./_ -]{0,5}`), `..`, absolute paths,
+  over-long names.
+- Prove a property is live before trusting it: plant a failing assert or mutate the code; a
+  property that passes against a mutant needs a sharper claim.
+- A failure prints `minimal failing input`; turn a real bug into a fix plus a named example in
+  the area test file, not a stored regression seed.
+
 ## Commands
 
 - `just test` — `cargo test` (unit + integration).
@@ -100,6 +119,8 @@ Read `mutants.out/missed.txt`. (`/mutants.out` is gitignored; it is never commit
 - `src/lib.rs` exists so integration tests can `use gif_search::app::{AppState, view}`. `main.rs`
   is a thin binary over the library; never duplicate logic in it.
 - `tests/` never imports the binary, only the library crate.
+- Helpers used by more than one test binary live in `tests/common/mod.rs`; add `mod common;`
+  instead of copying one. `press(runtime, action, frames)` names the frames it advances.
 
 
 | Kind | Where |
@@ -137,7 +158,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
 - Build key events directly: `KeyEvent { key: Key::Text("d".into()), mods: Mods { ctrl: true, ..Default::default() } }`.
 - Never repeat the defaults. `Keybinds::default()` is the source: walk `Action::ALL`, assert
   every action has a combo, and assert each combo `matches` the event built from that combo
-  (a local `event_for(&Combo)` helper). That proves the app recognises its real defaults.
+  (the shared `key_event(&Combo)`). That proves the app recognises its real defaults.
 - Platform rendering is tested with an explicit `render_on(Platform::Linux|Mac)` on combos
   parsed in the test; do not depend on the host OS or on the defaults.
 - Config errors are asserted by matching the enum variant and by checking `to_string()` names
@@ -212,6 +233,12 @@ One integration test file per area, named after the area (`tests/config.rs`,
   off-screen URL never appears in the recorder. Seed the media object with
   `app::setup(&mut state, Arc::new(|| {}))` in every search runtime helper, or no thumbnail
   code runs at all.
+- The grid builds only rows within one window of the viewport, plus the selected row; spacers
+  hold the rest of the height. A test that needs a far cell must scroll to it first
+  (`tx.scroll_to_instant(key, 0.0, 1.0e6)` reaches the end). Guards:
+  `a_large_library_builds_cells_only_near_the_visible_rows` and
+  `the_selection_scrolls_back_into_view_after_the_grid_scrolled_far_away` (drop the selected-row
+  exception in `grid::view` and it fails).
 - Media window tests build a 200-file temp library and read the answer from
   `state.media.requested()` (a sorted set of `file:<path>` / `remote:<url>` keys). Compute the
   expected rows with `media::window(state.grid_viewport_h, state.scroll_y, rows)` and sort the
@@ -281,7 +308,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
 
 ## Import screen tests (`tests/ui_import.rs`)
 
-- Drive the real binding: `press(runtime, Action::Import)` then assert `Mode::Import`, no
+- Drive the real binding: `open_import(runtime)` then assert `Mode::Import`, no
   `grid` key, `import-grid`/`import-drop` present, `import-choose` **absent** (import is
   drag-and-drop only), and `footer-hints` still there.
 - Drop files headlessly with `rt.drop_files(paths, Some((x, y)))` at
@@ -392,7 +419,8 @@ One integration test file per area, named after the area (`tests/config.rs`,
   next time, not a quit inside `magick`. The quit between a conversion's write and its rename is
   simulated by writing WebP bytes under a `.png` name
   (`a_conversion_interrupted_before_its_rename_is_finished_by_the_next_startup`).
-- Stale temp names are built from `std::process::id().wrapping_add(1)` (another process) and
+- Every temp file is `library::temp_path` (`.gif-search-<pid>.<n>.<label>`); the scan removes
+  only that shape, so a user's `.notes.<n>.<n>.tmp` survives. Stale temp names are built from `std::process::id().wrapping_add(1)` (another process) and
   `std::process::id()` (this one, which must survive); include unrelated dot files
   (`.directory`, a `.stfolder` directory, `.notes.tmp`) as near misses.
 - The pipeline thread must call the waker, or an idle app never sees the result. Observe it by
@@ -438,7 +466,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   rect after the pending placeholder changes size.
 - The decode size follows the window: the view passes `grid::image_side(state.grid_width)`, so a
   test's handle shares the view's decode only at the same width (the default `grid_width` equals
-  `app::WINDOW_SIZE.0`; each media test file has a local `image_side()` for it). Prove a view
+  `app::WINDOW_SIZE.0`; the shared `image_side()` is that size). Prove a view
   decode with `Media::decodes()` staying flat across the test's own request.
 - Assert the painted `presented("cell-…-image")` rect against `grid::image_side(..)`: the cell always
   paints the full box with `SurfaceFit::Fit`, before and after decode, so a pending image and the
@@ -501,14 +529,14 @@ One integration test file per area, named after the area (`tests/config.rs`,
 - The app's runner (`AppState.runner`, `StartOptions.runner`, `SystemClipboard`) is
   `Arc<dyn CommandRunner + Send + Sync>`, because the startup optimisation runs it on a background
   thread. A fake injected there records through `Mutex`/atomics, not `RefCell`/`Cell`. Functions
-  that take `&dyn CommandRunner` (`save_gif`, `prepare_file`) still accept a `RefCell` fake.
+  that take `&dyn CommandRunner` (`library::save`, `prepare_file`) still accept a `RefCell` fake.
 
 ## GIF save tests (`tests/library_save.rs`)
 
 - `GifSource` has a default `download` that errors; fakes override it and record URLs. Existing
   search-only fakes compile unchanged.
-- `save_gif(library, &dyn GifSource, result, &dyn CommandRunner, added_at)` takes trait objects,
-  so tests pass `runner.as_ref()` from an `Rc<TestRunner>` they also inspect.
+- `save(kind, library, &dyn GifSource, result, &dyn CommandRunner, added_at)` takes trait objects,
+  so tests pass `runner.as_ref()` from an `Arc<TestRunner>` they also inspect.
 - Build the expected magick argv from `COMPRESS_FUZZ`, `COMPRESS_MAX_WIDTH` and `COMPRESS_COLORS`.
   The fake writes its canned bytes to the last argv path; for larger/empty/timeout cases it
   returns or writes the wrong thing and the test asserts the original bytes survive.
@@ -645,7 +673,7 @@ skill).
 
 ## Single-source linter (`tests/no_duplicated_defaults.rs`)
 
-This test scans every top-level `tests/*.rs` file for literals copied from production
+This test scans every `tests/**/*.rs` file, `tests/common/` included, for literals copied from production
 defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `palette::DEFAULTS`,
 `keybinds::DEFAULTS`, `footer::hints(&Keybinds::default(), footer::Screen::Home)`, and `app::WINDOW_SIZE`:
 
@@ -655,7 +683,7 @@ defaults, and builds the forbidden strings from `DEFAULT_PER_PAGE`, `palette::DE
 
 It skips itself. To verify it is live, append a real default line to any test (e.g.
 `// move_left = ["h", "left"]`), run `cargo test --test no_duplicated_defaults`, confirm
-it names the file and line, then remove it. If a legitimate test needs the literal text of
+it names the file, then remove it. If a legitimate test needs the literal text of
 a default, that test is wrong — derive it or move the check into production.
 
 ## Colour linter

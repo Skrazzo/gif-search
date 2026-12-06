@@ -632,7 +632,7 @@ Input: `rt.pointer_down/up(x, y)`, `rt.key(KeyEvent { key: Key::Text("a".into())
 - `.autofocus()` on the input (or primary button) pulls focus into the modal; otherwise an
   app-level key handler can still see keys.
 - Text field submit: `.on_submit(|s: &mut S, _tx| { let value = edit(s).text.clone(); … })`.
-- `Modal::dismissable()` lets Escape/outside click send `ModalAction::Secondary` without a second
+- `Modal::dismissable()` lets Escape/outside click send `ModalAction::Dismiss`; there is no second
   button (the rename modal). The API-key and error modals are never dismissable.
 - A modal over a screen (rename over home) is a child of that screen's root; `modal_trap`/`modal`
   makes the screen inert. The root `on_key` still returns early while `state.modal` is set,

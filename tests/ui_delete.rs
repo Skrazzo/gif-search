@@ -1,109 +1,25 @@
 //! Delete: arm, confirm, cancel, refusal on search results, per-variant removal.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use common::{advance, fixture, footer_text, press, render};
 use gif_search::app::{
-    self, AppState, DELETE_ARM_SECONDS, Mode, REFUSED_SECONDS, STATUS_DELETE_ARMED,
-    STATUS_DELETE_CACHED_ONLY, STATUS_DELETE_FAILED, StartOptions, view,
+    AppState, DELETE_ARM_SECONDS, Mode, REFUSED_SECONDS, STATUS_DELETE_ARMED,
+    STATUS_DELETE_CACHED_ONLY, STATUS_DELETE_FAILED,
 };
-use gif_search::keybinds::{Action, Combo, ComboKey};
-use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
+use gif_search::keybinds::{Action, Combo};
+use gif_search::klipy::{EmptySource, GifResult};
 use gif_search::library::{Kind, Library, MANIFEST_NAME};
-use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
 use gif_search::ui::{footer, grid};
-use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
-
-#[derive(Default)]
-struct FakeSource;
-
-impl GifSource for FakeSource {
-    fn search(&self, _query: &str, _page: u32, _per_page: u32) -> Result<Page, KlipyError> {
-        Ok(Page::default())
-    }
-}
-
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join(name)
-}
-
-fn requirements() -> RequirementsEnv {
-    RequirementsEnv {
-        os: Os::Linux,
-        session: Session::Wayland,
-        path: vec![PathBuf::from("/usr/bin")],
-        is_executable: Box::new(|_| true),
-    }
-}
+use rune::{Key, KeyEvent, Mods, Runtime, TextEdit};
 
 fn start(dir: &Path) -> AppState {
-    let config = dir.join("config.toml");
-    fs::write(&config, "api_key = \"test-key\"\n").unwrap();
-    let home = dir.to_string_lossy().into_owned();
-    let env = move |name: &str| (name == "HOME").then(|| home.clone());
-    let requirements = requirements();
-    let source: Rc<dyn GifSource> = Rc::new(FakeSource);
     let library = Library::open(dir.join("library")).unwrap();
-    app::start(StartOptions {
-        config_path: &config,
-        env: &env,
-        requirements: &requirements,
-        command: gif_search::cli::Command::Home,
-        source: Some(source),
-        library: Some(library),
-        clipboard: None,
-        runner: None,
-        copy_once_dir: None,
-        clock: None,
-    })
-}
-
-fn render(mut state: AppState) -> Runtime<AppState> {
-    app::setup(&mut state, std::sync::Arc::new(|| {}));
-    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
-    runtime.on_key = Some(app::on_key);
-    runtime.poll = Some(app::poll);
-    runtime.frame(0.0);
-    runtime.frame(1.0 / 60.0);
-    runtime
-}
-
-fn advance(runtime: &mut Runtime<AppState>, frames: usize) {
-    for _ in 0..frames {
-        runtime.frame(1.0 / 60.0);
-    }
-}
-
-fn key_event(combo: &Combo) -> KeyEvent {
-    let key = match combo.key {
-        ComboKey::Text(character) => Key::Text(character.to_string()),
-        ComboKey::Enter => Key::Enter,
-        ComboKey::Escape => Key::Escape,
-        ComboKey::Left => Key::Left,
-        ComboKey::Right => Key::Right,
-        ComboKey::Up => Key::Up,
-        ComboKey::Down => Key::Down,
-    };
-    KeyEvent {
-        key,
-        mods: Mods {
-            ctrl: combo.ctrl,
-            cmd: combo.cmd,
-            shift: combo.shift,
-            alt: combo.alt,
-            ..Mods::default()
-        },
-    }
-}
-
-fn press(runtime: &mut Runtime<AppState>, action: Action) {
-    let combo = runtime.state.config.keybinds.get(action)[0].clone();
-    runtime.key(key_event(&combo));
-    advance(runtime, 2);
+    common::start(dir, library, Rc::new(EmptySource), None)
 }
 
 fn library_files(runtime: &Runtime<AppState>) -> Vec<String> {
@@ -117,15 +33,6 @@ fn library_files(runtime: &Runtime<AppState>) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-fn footer_text(runtime: &Runtime<AppState>) -> String {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("footer-hints"))
-        .and_then(|element| element.text)
-        .unwrap_or_default()
 }
 
 fn selected_ring(runtime: &Runtime<AppState>) -> String {
@@ -160,7 +67,7 @@ fn the_first_delete_press_arms_and_paints_the_danger_border() {
 
     // Move the clock off zero so a wrong `now * DELETE_ARM_SECONDS` is distinguishable.
     runtime.frame(1.0);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
 
     let armed = runtime.state.delete_armed.as_ref().expect("armed");
     assert_eq!(armed.id, item.id);
@@ -206,8 +113,8 @@ fn the_second_press_removes_only_the_armed_variant() {
         None => panic!("library item without a kind"),
     };
 
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
 
     let library = runtime.state.library.as_ref().unwrap();
     assert_eq!(library.entries().len(), 1, "one variant is left");
@@ -235,9 +142,9 @@ fn a_movement_key_cancels_the_arm() {
     let mut runtime = render(start(dir.path()));
     let entries = runtime.state.library.as_ref().unwrap().entries().len();
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
     assert!(runtime.state.delete_armed.is_some());
-    press(&mut runtime, Action::MoveRight);
+    press(&mut runtime, Action::MoveRight, 2);
 
     assert!(runtime.state.delete_armed.is_none(), "movement cancels");
     assert_eq!(
@@ -251,7 +158,7 @@ fn a_movement_key_cancels_the_arm() {
         "the danger border reverts"
     );
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
     assert_eq!(
         runtime.state.library.as_ref().unwrap().entries().len(),
         entries,
@@ -266,7 +173,7 @@ fn waiting_past_the_timeout_cancels_the_arm() {
     let mut runtime = render(start(dir.path()));
     let entries = runtime.state.library.as_ref().unwrap().entries().len();
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
     assert!(runtime.state.delete_armed.is_some());
 
     let frames = (DELETE_ARM_SECONDS * 60.0) as usize + 5;
@@ -297,7 +204,7 @@ fn delete_on_a_search_result_is_refused() {
     }];
     let mut runtime = render(state);
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
 
     assert_eq!(
         runtime.state.status.as_deref(),
@@ -336,8 +243,8 @@ fn deleting_keeps_the_same_index_when_clamped() {
     advance(&mut runtime, 1);
     let next_id = runtime.state.items[2].id.clone();
 
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
 
     assert_eq!(runtime.state.selected, 1, "the index is kept");
     assert_eq!(
@@ -348,8 +255,8 @@ fn deleting_keeps_the_same_index_when_clamped() {
     // Deleting the last item clamps to the new last index.
     runtime.update(|state, _| state.selected = state.items.len() - 1);
     advance(&mut runtime, 1);
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
     assert_eq!(runtime.state.selected, 0);
     assert_eq!(runtime.state.items.len(), 1);
 }
@@ -371,8 +278,8 @@ fn a_failed_delete_keeps_the_item_and_reports_the_error() {
     perms.set_mode(0o555);
     fs::set_permissions(&library_dir, perms).unwrap();
 
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
     // A failure uses the normal status time (seconds), not the frame clock scaled by it.
     for _ in 0..60 {
         runtime.frame(1.0 / 60.0);
@@ -435,8 +342,8 @@ fn deleting_an_item_whose_file_vanished_removes_it_without_an_error() {
     let path = runtime.state.library.as_ref().unwrap().path_for(&entry);
     fs::remove_file(&path).unwrap();
 
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
 
     assert!(
         runtime
@@ -469,7 +376,7 @@ fn the_armed_hint_uses_a_custom_delete_binding() {
     });
     advance(&mut runtime, 1);
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
 
     assert!(runtime.state.delete_armed.is_some());
     let footer = footer_text(&runtime);
@@ -490,7 +397,7 @@ fn advance_to(runtime: &mut Runtime<AppState>, t: f64) {
 /// Presses `action` and returns the window `[earliest, latest]` its handler's clock lies in.
 fn press_timed(runtime: &mut Runtime<AppState>, action: Action) -> (f64, f64) {
     let before = runtime.clock;
-    press(runtime, action);
+    press(runtime, action, 2);
     (before, runtime.clock)
 }
 
@@ -544,7 +451,7 @@ fn deleting_after_a_search_and_back_stays_on_home() {
     let dir = tempfile::tempdir().unwrap();
     variants(dir.path());
     let mut runtime = render(start(dir.path()));
-    press(&mut runtime, Action::FocusSearch);
+    press(&mut runtime, Action::FocusSearch, 2);
     runtime.key(KeyEvent {
         key: Key::Text("dogs".into()),
         mods: Mods::default(),
@@ -559,13 +466,13 @@ fn deleting_after_a_search_and_back_stays_on_home() {
         if runtime.state.mode == Mode::Home {
             break;
         }
-        press(&mut runtime, Action::Quit);
+        press(&mut runtime, Action::Quit, 2);
     }
     assert_eq!(runtime.state.mode, Mode::Home, "back on home");
     let removed = runtime.state.visible_items()[runtime.state.selected].clone();
 
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
     advance(&mut runtime, 10);
 
     assert_eq!(runtime.state.mode, Mode::Home);

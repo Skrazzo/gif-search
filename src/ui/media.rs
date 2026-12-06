@@ -582,6 +582,31 @@ pub fn media_key(item: &GifResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// The window stays inside the grid, always covers the rows the viewport shows, and
+        /// never grows past the viewport plus the overscan.
+        #[test]
+        fn the_window_covers_exactly_the_visible_rows(
+            viewport_h in 0.0f32..3000.0,
+            scroll_y in -100.0f32..20_000.0,
+            rows in 0usize..200,
+            row_h in 1.0f32..800.0,
+        ) {
+            let range = window(viewport_h, scroll_y, rows, row_h);
+            prop_assert!(range.start <= range.end && range.end <= rows, "{range:?}");
+            let top = scroll_y.max(0.0);
+            let first = (top / row_h) as usize;
+            if first < rows {
+                prop_assert!(range.contains(&first), "the top row {first} is in {range:?}");
+                let last = (((top + viewport_h) / row_h).ceil() as usize).saturating_sub(1).min(rows - 1);
+                prop_assert!(range.contains(&last), "the bottom row {last} is in {range:?}");
+            }
+            let most = (viewport_h.max(row_h) / row_h).ceil() as usize + 1 + OVERSCAN_ROWS;
+            prop_assert!(range.len() <= most, "{range:?} is more than {most} rows");
+        }
+    }
 
     /// The row numbers the viewport covers at `scroll_y`.
     fn visible_rows(viewport_h: f32, scroll_y: f32) -> Range<usize> {

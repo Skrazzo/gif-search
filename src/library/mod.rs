@@ -38,12 +38,15 @@ pub const STRONG_COMPRESS_FUZZ: u32 = 10;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A failed GIF save. Every variant renders as a readable footer message.
+/// A failed save or import. Every variant renders as a readable footer message; an import
+/// failure is only counted as skipped.
 #[derive(Debug)]
 pub enum SaveError {
     Download(KlipyError),
     Library(LibraryError),
-    Imaging(crate::imaging::ImagingError),
+    Imaging(ImagingError),
+    /// Not a GIF, WebP, PNG or JPEG.
+    Unsupported,
 }
 
 impl std::fmt::Display for SaveError {
@@ -54,6 +57,7 @@ impl std::fmt::Display for SaveError {
             SaveError::Imaging(error) => {
                 write!(f, "{}: {error}", crate::app::STATUS_IMAGE_FAILED)
             }
+            SaveError::Unsupported => write!(f, "unsupported file"),
         }
     }
 }
@@ -66,30 +70,28 @@ impl From<LibraryError> for SaveError {
     }
 }
 
-/// Downloads, optionally compresses, and stores a GIF at the front of the library.
+/// Fetches a search result as `kind` (see [`fetch`]) and stores it at the front of the library.
 ///
-/// An already-registered variant is bumped without downloading or re-compressing. Compression
-/// keeps the smallest non-empty pass result that beats the original; while the best so far is
-/// over [`STRONG_COMPRESS_ABOVE_BYTES`] a stronger second pass runs from the original. When no
-/// pass beats it, the original bytes are stored and the entry gets `compression_failed`.
-pub fn save_gif(
+/// An already-registered variant is bumped without downloading or re-encoding. The GIF and WebP
+/// variants of one id are independent entries.
+pub fn save(
+    kind: Kind,
     library: &mut Library,
     source: &dyn GifSource,
     result: &GifResult,
     runner: &dyn CommandRunner,
     added_at: u64,
 ) -> Result<Entry, SaveError> {
-    if let Some(existing) = library.find(&result.id, Kind::Gif).cloned() {
-        library.bump(&result.id, Kind::Gif)?;
+    if let Some(existing) = library.find(&result.id, kind).cloned() {
+        library.bump(&result.id, kind)?;
         return Ok(existing);
     }
 
-    let prepared = fetch_gif_bytes(source, runner, result, library.dir())?;
-
+    let prepared = fetch(kind, source, runner, result, library.dir())?;
     let entry = library.add_bytes(
         &result.id,
         &result.title,
-        Kind::Gif,
+        kind,
         result.copy.width,
         result.copy.height,
         Source::Remote,
@@ -100,23 +102,39 @@ pub fn save_gif(
     Ok(entry)
 }
 
-/// Downloads the copy tier and applies the first-save compression rule. Both the library save
-/// and copy-once use this so they store exactly the same bytes.
-pub fn fetch_gif_bytes(
+/// A search result's bytes as `kind`: the copy tier for a GIF, compressed when over
+/// [`MAX_GIF_BYTES`] (keeping the smallest non-empty pass that beats the original; while the
+/// best so far is over [`STRONG_COMPRESS_ABOVE_BYTES`] a stronger second pass runs from the
+/// original, and when none beats it the original is kept with `compression_failed`), or a
+/// first-frame WebP at native size. The library save and copy-once share it, so they store
+/// exactly the same bytes.
+pub fn fetch(
+    kind: Kind,
     source: &dyn GifSource,
     runner: &dyn CommandRunner,
     result: &GifResult,
     dir: &Path,
 ) -> Result<Prepared, SaveError> {
-    let url = result.copy.url.trim();
-    if url.is_empty() {
-        return Err(SaveError::Download(KlipyError::message(
-            "the result has no GIF to copy",
-        )));
+    match kind {
+        Kind::Gif => fetch_gif_bytes(source, runner, result, dir),
+        Kind::Webp => Ok(Prepared {
+            format: Format::Webp,
+            bytes: fetch_image_bytes(source, runner, result, dir)?,
+            compression_failed: false,
+        }),
     }
-    let original = source.download(url).map_err(SaveError::Download)?;
+}
+
+/// Downloads the copy tier and applies the first-save compression rule.
+fn fetch_gif_bytes(
+    source: &dyn GifSource,
+    runner: &dyn CommandRunner,
+    result: &GifResult,
+    dir: &Path,
+) -> Result<Prepared, SaveError> {
+    let original = download(source, result)?;
     if original.len() as u64 > MAX_GIF_BYTES {
-        compress_or_original(dir, runner, &original).map_err(SaveError::Library)
+        Ok(compress_or_original(dir, runner, &original)?)
     } else {
         Ok(Prepared {
             format: Format::Gif,
@@ -127,112 +145,30 @@ pub fn fetch_gif_bytes(
 }
 
 /// Downloads (or reads a local library file), decodes the first frame, and encodes lossy WebP at
-/// native size. Both the library save and copy-once use this.
-pub fn fetch_image_bytes(
+/// native size.
+fn fetch_image_bytes(
     source: &dyn GifSource,
     runner: &dyn CommandRunner,
     result: &GifResult,
     dir: &Path,
 ) -> Result<Vec<u8>, SaveError> {
     let original = match &result.file {
-        Some(path) => std::fs::read(path).map_err(|source| {
-            SaveError::Library(LibraryError::Io {
-                path: path.clone(),
-                source,
-            })
-        })?,
-        None => {
-            let url = result.copy.url.trim();
-            if url.is_empty() {
-                return Err(SaveError::Download(KlipyError::message(
-                    "the result has no GIF to copy",
-                )));
-            }
-            source.download(url).map_err(SaveError::Download)?
-        }
+        Some(path) => fs::read(path).map_err(io_at(path))?,
+        None => download(source, result)?,
     };
+    first_frame_bytes(dir, runner, &original)
+}
 
-    let input = temp_path(dir, "first-frame-input.gif");
-    let output = temp_path(dir, "first-frame.webp");
-    std::fs::write(&input, &original).map_err(|source| {
-        SaveError::Library(LibraryError::Io {
-            path: input.clone(),
-            source,
-        })
-    })?;
-
-    let encoded = crate::imaging::first_frame_webp(runner, &input, &output)
-        .map_err(SaveError::Imaging)
-        .and_then(|()| {
-            std::fs::read(&output).map_err(|source| {
-                SaveError::Library(LibraryError::Io {
-                    path: output.clone(),
-                    source,
-                })
-            })
-        });
-
-    let _ = std::fs::remove_file(&input);
-    let _ = std::fs::remove_file(&output);
-    let bytes = encoded?;
-    if bytes.is_empty() {
-        return Err(SaveError::Imaging(
-            crate::imaging::ImagingError::EmptyOutput,
-        ));
+/// The bytes of a search result's copy tier.
+fn download(source: &dyn GifSource, result: &GifResult) -> Result<Vec<u8>, SaveError> {
+    let url = result.copy.url.trim();
+    if url.is_empty() {
+        return Err(SaveError::Download(KlipyError::message(
+            "the result has no GIF to copy",
+        )));
     }
-    Ok(bytes)
+    source.download(url).map_err(SaveError::Download)
 }
-
-/// Saves a first-frame WebP variant at the front of the library. The GIF and WebP variants of
-/// one id are independent entries.
-pub fn save_webp(
-    library: &mut Library,
-    source: &dyn GifSource,
-    result: &GifResult,
-    runner: &dyn CommandRunner,
-    added_at: u64,
-) -> Result<Entry, SaveError> {
-    if let Some(existing) = library.find(&result.id, Kind::Webp).cloned() {
-        library.bump(&result.id, Kind::Webp)?;
-        return Ok(existing);
-    }
-
-    let bytes = fetch_image_bytes(source, runner, result, library.dir())?;
-    let entry = library.add_bytes(
-        &result.id,
-        &result.title,
-        Kind::Webp,
-        result.copy.width,
-        result.copy.height,
-        Source::Remote,
-        added_at,
-        false,
-        &bytes,
-    )?;
-    Ok(entry)
-}
-
-/// A file the import screen could not take. The batch counts it as skipped and continues.
-#[derive(Debug)]
-pub enum ImportError {
-    Read { path: PathBuf, source: io::Error },
-    Unsupported,
-    Library(LibraryError),
-    Imaging(ImagingError),
-}
-
-impl std::fmt::Display for ImportError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ImportError::Read { path, source } => write!(f, "{}: {source}", path.display()),
-            ImportError::Unsupported => write!(f, "unsupported file"),
-            ImportError::Library(error) => error.fmt(f),
-            ImportError::Imaging(error) => error.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for ImportError {}
 
 /// Imports one file into the library and returns its manifest entry.
 ///
@@ -244,12 +180,12 @@ pub fn import_file(
     path: &Path,
     compress: bool,
     added_at: u64,
-) -> Result<Entry, ImportError> {
+) -> Result<Entry, SaveError> {
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
-        .ok_or(ImportError::Unsupported)?;
+        .ok_or(SaveError::Unsupported)?;
     let prepared = prepare_file(library.dir(), runner, path, compress)?;
     let kind = prepared.format.kind();
     let id = library.unique_import_id(stem, kind);
@@ -265,7 +201,7 @@ pub fn import_file(
             prepared.compression_failed,
             &prepared.bytes,
         )
-        .map_err(ImportError::Library)
+        .map_err(SaveError::from)
 }
 
 /// A file run through the import pipeline: its format, the bytes to store, and whether
@@ -287,14 +223,11 @@ pub fn prepare_file(
     runner: &dyn CommandRunner,
     path: &Path,
     compress: bool,
-) -> Result<Prepared, ImportError> {
-    let bytes = fs::read(path).map_err(|source| ImportError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let format = sniff(&bytes).ok_or(ImportError::Unsupported)?;
+) -> Result<Prepared, SaveError> {
+    let bytes = fs::read(path).map_err(io_at(path))?;
+    let format = sniff(&bytes).ok_or(SaveError::Unsupported)?;
     if format == Format::Gif && rewrites(format, bytes.len() as u64, compress) {
-        return compress_or_original(dir, runner, &bytes).map_err(ImportError::Library);
+        return Ok(compress_or_original(dir, runner, &bytes)?);
     }
     let bytes = match format {
         Format::Png | Format::Jpeg => first_frame_bytes(dir, runner, &bytes)?,
@@ -324,37 +257,26 @@ pub fn needs_rewrite(path: &Path) -> bool {
     detect_format(path).is_some_and(|format| rewrites(format, len, true))
 }
 
-/// Decodes a picture's first frame into a native-size WebP through ImageMagick.
+/// Decodes a picture's first frame into a native-size WebP through ImageMagick. The output keeps
+/// a `.webp` extension, or ImageMagick cannot infer the encoder.
 fn first_frame_bytes(
     dir: &Path,
     runner: &dyn CommandRunner,
     original: &[u8],
-) -> Result<Vec<u8>, ImportError> {
-    let input = temp_path(dir, "import-input.gif");
-    let output = temp_path(dir, "import.webp");
-    fs::write(&input, original).map_err(|source| {
-        ImportError::Library(LibraryError::Io {
-            path: input.clone(),
-            source,
-        })
-    })?;
+) -> Result<Vec<u8>, SaveError> {
+    let input = temp_path(dir, "first-frame-input.gif");
+    let output = temp_path(dir, "first-frame.webp");
+    fs::write(&input, original).map_err(io_at(&input))?;
 
     let encoded = first_frame_webp(runner, &input, &output)
-        .map_err(ImportError::Imaging)
-        .and_then(|()| {
-            fs::read(&output).map_err(|source| {
-                ImportError::Library(LibraryError::Io {
-                    path: output.clone(),
-                    source,
-                })
-            })
-        });
+        .map_err(SaveError::Imaging)
+        .and_then(|()| Ok(fs::read(&output).map_err(io_at(&output))?));
 
     let _ = fs::remove_file(&input);
     let _ = fs::remove_file(&output);
     let bytes = encoded?;
     if bytes.is_empty() {
-        return Err(ImportError::Imaging(ImagingError::EmptyOutput));
+        return Err(SaveError::Imaging(ImagingError::EmptyOutput));
     }
     Ok(bytes)
 }
@@ -368,10 +290,7 @@ fn compress_or_original(
 ) -> Result<Prepared, LibraryError> {
     let input = temp_path(dir, "gif");
     let output = temp_path(dir, "compressed.gif");
-    std::fs::write(&input, original).map_err(|source| LibraryError::Io {
-        path: input.clone(),
-        source,
-    })?;
+    std::fs::write(&input, original).map_err(io_at(&input))?;
 
     // Each pass reads the original, never the first-pass output, so nothing is quantised twice.
     let pass = |max_width, colors, fuzz, smaller_than: usize| {
@@ -414,6 +333,22 @@ pub fn temp_path(dir: &Path, label: &str) -> PathBuf {
         ".gif-search-{}.{unique}.{label}",
         std::process::id()
     ))
+}
+
+/// The label of a temp file that will be renamed to `path`: its name plus `.tmp`.
+fn tmp_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map_or("media".into(), |name| name.to_string_lossy());
+    format!("{name}.tmp")
+}
+
+/// Wraps an I/O failure on `path` for `map_err`.
+fn io_at(path: &Path) -> impl FnOnce(io::Error) -> LibraryError + '_ {
+    move |source| LibraryError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 /// A library problem that must reach the user with the path.
@@ -472,10 +407,7 @@ impl Library {
     /// Creates the directory if needed and loads `manifest.json` (empty when absent).
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, LibraryError> {
         let dir = dir.as_ref().to_path_buf();
-        fs::create_dir_all(&dir).map_err(|source| LibraryError::Io {
-            path: dir.clone(),
-            source,
-        })?;
+        fs::create_dir_all(&dir).map_err(io_at(&dir))?;
         let manifest_path = dir.join(MANIFEST_NAME);
         let manifest = Manifest::load(&manifest_path)?;
         if !manifest_path.exists() {
@@ -516,10 +448,7 @@ impl Library {
     /// at the very front. Dot files and non-media files are ignored.
     pub fn scan(&mut self) -> Result<Vec<PathBuf>, LibraryError> {
         let paths: Vec<_> = std::fs::read_dir(&self.dir)
-            .map_err(|source| LibraryError::Io {
-                path: self.dir.clone(),
-                source,
-            })?
+            .map_err(io_at(&self.dir))?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .filter(|path| path.is_file())
@@ -577,24 +506,18 @@ impl Library {
     /// A WebP under another extension (a converted PNG/JPEG) then moves to `<stem>.webp`, with a
     /// numeric suffix when that name is taken, so nothing is overwritten. A quit between the two
     /// steps leaves only that one WebP file, which the next scan finds and moves here.
-    pub fn adopt(&mut self, path: &Path, prepared: Option<Prepared>) -> Result<Entry, ImportError> {
+    pub fn adopt(&mut self, path: &Path, prepared: Option<Prepared>) -> Result<Entry, SaveError> {
         let added_at = modified_millis(path);
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or(ImportError::Unsupported)?
+            .ok_or(SaveError::Unsupported)?
             .to_string();
-        let io = |path: &Path, source| {
-            ImportError::Library(LibraryError::Io {
-                path: path.to_path_buf(),
-                source,
-            })
-        };
 
         let (kind, file, compression_failed) = match prepared {
             None => match detect_format(path) {
                 Some(format @ (Format::Gif | Format::Webp)) => (format.kind(), name, false),
-                _ => return Err(ImportError::Unsupported),
+                _ => return Err(SaveError::Unsupported),
             },
             Some(Prepared {
                 format,
@@ -603,9 +526,9 @@ impl Library {
             }) => {
                 // The pipeline only ever returns smaller GIF bytes, so an equal length is the
                 // original; a PNG/JPEG is always converted.
-                let len = fs::metadata(path).map_err(|source| io(path, source))?.len();
+                let len = fs::metadata(path).map_err(io_at(path))?.len();
                 if matches!(format, Format::Png | Format::Jpeg) || len != bytes.len() as u64 {
-                    write_atomic(path, &bytes).map_err(ImportError::Library)?;
+                    write_atomic(path, &bytes)?;
                 }
                 (format.kind(), name, compression_failed)
             }
@@ -619,9 +542,9 @@ impl Library {
             let stem = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
-                .ok_or(ImportError::Unsupported)?;
+                .ok_or(SaveError::Unsupported)?;
             let target = self.unique_file(stem, Kind::Webp);
-            fs::rename(path, self.dir.join(&target)).map_err(|source| io(path, source))?;
+            fs::rename(path, self.dir.join(&target)).map_err(io_at(path))?;
             target
         } else {
             file
@@ -647,7 +570,7 @@ impl Library {
         if let Err(error) = self.save_manifest() {
             // The file stays in place, so the next startup scan finds it again.
             self.manifest.remove(&entry.id, kind);
-            return Err(ImportError::Library(error));
+            return Err(SaveError::Library(error));
         }
         Ok(entry)
     }
@@ -950,23 +873,12 @@ pub fn file_url(path: &Path) -> String {
     format!("file://{}", utf8_percent_encode(&raw, URL_SET))
 }
 
-/// Whether `name` is one of this app's temp files ([`temp_path`], [`write_atomic`] and the
-/// manifest's) left by another process, i.e. an earlier run that quit mid-write. The current
-/// process's own temps are in use.
+/// Whether `name` is one of this app's temp files ([`temp_path`]) left by another process, i.e.
+/// an earlier run that quit mid-write. The current process's own temps are in use.
 fn stale_temp(name: &str) -> bool {
-    let pid = match name.strip_prefix(".gif-search-") {
-        // `.gif-search-<pid>.<n>.<label>`
-        Some(rest) => rest.split('.').next(),
-        // `.<name>.<pid>.<n>.tmp`
-        None if name.starts_with('.') => name
-            .strip_suffix(".tmp")
-            .and_then(|rest| rest.rsplit_once('.'))
-            .filter(|(_, n)| n.parse::<u64>().is_ok())
-            .and_then(|(rest, _)| rest.rsplit_once('.'))
-            .map(|(_, pid)| pid),
-        None => None,
-    };
-    pid.and_then(|pid| pid.parse::<u32>().ok())
+    name.strip_prefix(".gif-search-")
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|pid| pid.parse::<u32>().ok())
         .is_some_and(|pid| pid != std::process::id())
 }
 
@@ -975,27 +887,59 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), LibraryError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|source| LibraryError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        fs::create_dir_all(parent).map_err(io_at(path))?;
     }
 
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "media".to_string());
-    let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_file_name(format!(".{name}.{}.{unique}.tmp", std::process::id()));
+    let temp = temp_path(path.parent().unwrap_or(Path::new("")), &tmp_label(path));
 
     let result = fs::write(&temp, bytes)
         .and_then(|()| fs::rename(&temp, path))
-        .map_err(|source| LibraryError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
+        .map_err(io_at(path));
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A stem is always one flat, visible, non-empty file name, and sanitising is stable.
+        /// Known gaps, both refused by the OS with an error rather than losing data: a NUL byte
+        /// passes through (no keyboard, Klipy id or file name can carry one), and nothing caps
+        /// the length (a 300-character rename fails with "File name too long").
+        #[test]
+        fn safe_stems_are_flat_visible_and_stable(id in "\\PC{0,16}|[./\\\\ _-]{0,6}|[a.]{0,3}/[.]{0,3}") {
+            let stem = safe_stem(&id);
+            prop_assert!(!stem.is_empty());
+            prop_assert!(!stem.starts_with('.'), "{stem:?}");
+            prop_assert!(!stem.contains('/'), "{stem:?}");
+            prop_assert_eq!(Path::new(&stem).file_name().and_then(|n| n.to_str()), Some(stem.as_str()));
+            prop_assert_eq!(safe_stem(&stem), stem.clone(), "idempotent");
+        }
+
+        /// The startup scan deletes stale temps, so a user's own hidden file must never look like one.
+        #[test]
+        fn only_this_apps_temp_names_can_be_stale(
+            name in "\\.[a-z.]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,3}\\.tmp|\\.\\PC{0,20}|\\PC{0,20}",
+        ) {
+            prop_assume!(!name.starts_with(".gif-search-"));
+            prop_assert!(!stale_temp(&name), "{name:?} would be deleted by the scan");
+        }
+
+        /// Every temp name this app writes ([`temp_path`], which `write_atomic` and the manifest
+        /// use too) is stale exactly when another process wrote it.
+        #[test]
+        fn temp_names_are_stale_only_for_another_process(label in "[^/\\p{C}]{0,12}") {
+            let me = std::process::id();
+            let path = temp_path(Path::new("/library"), &label);
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            prop_assert!(!stale_temp(&name), "own temp {name:?} is in use");
+            let foreign = name.replacen(&me.to_string(), &me.wrapping_add(1).to_string(), 1);
+            prop_assert!(stale_temp(&foreign), "{foreign:?} is left by another process");
+        }
+    }
 }

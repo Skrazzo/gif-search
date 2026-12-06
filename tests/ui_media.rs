@@ -5,10 +5,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gif_search::app::{self, AppState, StartOptions, view};
+mod common;
+
+use common::{fixture, image_side, render};
+use gif_search::app::{self, AppState, view};
+use gif_search::keybinds::Action;
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
 use gif_search::library::Library;
-use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
 use gif_search::ui::media::BYTES_CACHE_ENTRIES;
 use gif_search::ui::{grid, media};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
@@ -38,27 +41,6 @@ impl GifSource for FakeSource {
     }
 }
 
-/// The side the grid draws (and decodes) a cell image at in the default window.
-fn image_side() -> f32 {
-    grid::image_side(app::WINDOW_SIZE.0)
-}
-
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join(name)
-}
-
-fn requirements() -> RequirementsEnv {
-    RequirementsEnv {
-        os: Os::Linux,
-        session: Session::Wayland,
-        path: vec![PathBuf::from("/usr/bin")],
-        is_executable: Box::new(|_| true),
-    }
-}
-
 /// A config and a library of `count` distinct GIFs in `dir`.
 fn library_dir(dir: &Path, count: usize) -> PathBuf {
     let library_dir = dir.join("library");
@@ -74,35 +56,8 @@ fn library_dir(dir: &Path, count: usize) -> PathBuf {
 }
 
 fn start(dir: &Path, source: Rc<dyn GifSource>) -> AppState {
-    let config = dir.join("config.toml");
-    fs::write(&config, "api_key = \"test-key\"\n").unwrap();
-    let home = dir.to_string_lossy().into_owned();
-    let env = move |name: &str| (name == "HOME").then(|| home.clone());
-    let requirements = requirements();
     let library = Library::open(dir.join("library")).unwrap();
-
-    app::start(StartOptions {
-        config_path: &config,
-        env: &env,
-        requirements: &requirements,
-        command: gif_search::cli::Command::Home,
-        source: Some(source),
-        library: Some(library),
-        clipboard: None,
-        runner: None,
-        copy_once_dir: None,
-        clock: None,
-    })
-}
-
-fn render(mut state: AppState) -> Runtime<AppState> {
-    app::setup(&mut state, std::sync::Arc::new(|| {}));
-    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
-    runtime.on_key = Some(app::on_key);
-    runtime.poll = Some(app::poll);
-    runtime.frame(0.0);
-    runtime.frame(1.0 / 60.0);
-    runtime
+    common::start(dir, library, source, None)
 }
 
 /// The item indices the media window admits right now.
@@ -184,6 +139,70 @@ fn a_large_library_decodes_only_the_visible_window() {
             );
         }
     }
+}
+
+fn built_cells(runtime: &Runtime<AppState>) -> Vec<usize> {
+    let keys: Vec<String> = runtime
+        .elements()
+        .into_iter()
+        .filter_map(|element| element.key)
+        .collect();
+    (0..runtime.state.items.len())
+        .filter(|index| keys.contains(&grid::cell_key(&runtime.state.items[*index])))
+        .collect()
+}
+
+#[test]
+fn a_large_library_builds_cells_only_near_the_visible_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    library_dir(dir.path(), 200);
+    let source: Rc<dyn GifSource> = Rc::new(FakeSource::default());
+    let runtime = render(start(dir.path(), source));
+
+    let built = built_cells(&runtime);
+    for index in window_items(&runtime.state) {
+        assert!(built.contains(&index), "window cell {index} is built");
+    }
+    assert!(
+        built.len() < runtime.state.items.len() / 4,
+        "only rows near the viewport are built, got {} of {}",
+        built.len(),
+        runtime.state.items.len()
+    );
+    assert!(
+        !built.contains(&(runtime.state.items.len() - 1)),
+        "the last cell is far off-screen and not built"
+    );
+}
+
+#[test]
+fn the_selection_scrolls_back_into_view_after_the_grid_scrolled_far_away() {
+    let dir = tempfile::tempdir().unwrap();
+    library_dir(dir.path(), 200);
+    let source: Rc<dyn GifSource> = Rc::new(FakeSource::default());
+    let mut runtime = render(start(dir.path(), source));
+    let row_h = media::row_height(app::WINDOW_SIZE.0);
+
+    runtime.update(|_, tx: &mut Tx| tx.scroll_to_instant("grid", 0.0, 30.0 * row_h));
+    for _ in 0..4 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert!(
+        runtime.state.scroll_y >= 20.0 * row_h,
+        "the grid scrolled far down"
+    );
+
+    common::press(&mut runtime, Action::MoveDown, 0);
+    for _ in 0..30 {
+        runtime.frame(1.0 / 60.0);
+    }
+    let selected = runtime.state.selected;
+    assert_eq!(selected, grid::columns(runtime.state.grid_width));
+    assert!(
+        window_items(&runtime.state).contains(&selected),
+        "the grid scrolled back to the selection, scroll_y {}",
+        runtime.state.scroll_y
+    );
 }
 
 #[test]

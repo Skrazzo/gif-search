@@ -1,2 +1,4 @@
 /target
 /mutants.out
+# proptest failure seeds; real bugs become named tests instead
+*.proptest-regressions

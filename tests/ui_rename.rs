@@ -1,43 +1,18 @@
 //! Rename: the modal, renaming one library variant, refusals and the bindings' reach.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gif_search::app::{
-    self, AppState, Mode, REFUSED_SECONDS, STATUS_RENAME_LIBRARY_ONLY, StartOptions, view,
-};
-use gif_search::keybinds::{Action, Combo, ComboKey};
-use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
+use common::{advance, click, fixture, press, render};
+use gif_search::app::{AppState, Mode, REFUSED_SECONDS, STATUS_RENAME_LIBRARY_ONLY};
+use gif_search::keybinds::{Action, Combo};
+use gif_search::klipy::{EmptySource, GifResult};
 use gif_search::library::{Kind, Library, RenameError};
-use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
 use gif_search::ui::{footer, grid};
-use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
-
-#[derive(Default)]
-struct FakeSource;
-
-impl GifSource for FakeSource {
-    fn search(&self, _query: &str, _page: u32, _per_page: u32) -> Result<Page, KlipyError> {
-        Ok(Page::default())
-    }
-}
-
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join(name)
-}
-
-fn requirements() -> RequirementsEnv {
-    RequirementsEnv {
-        os: Os::Linux,
-        session: Session::Wayland,
-        path: vec![PathBuf::from("/usr/bin")],
-        is_executable: Box::new(|_| true),
-    }
-}
+use rune::{Key, KeyEvent, Mods, Runtime, TextEdit};
 
 fn library_dir(dir: &Path) -> PathBuf {
     dir.join("library")
@@ -58,69 +33,8 @@ fn with_files(dir: &Path, files: &[&str]) {
 }
 
 fn start(dir: &Path) -> AppState {
-    let config = dir.join("config.toml");
-    fs::write(&config, "api_key = \"test-key\"\n").unwrap();
-    let home = dir.to_string_lossy().into_owned();
-    let env = move |name: &str| (name == "HOME").then(|| home.clone());
-    let requirements = requirements();
-    let source: Rc<dyn GifSource> = Rc::new(FakeSource);
     let library = Library::open(library_dir(dir)).unwrap();
-    app::start(StartOptions {
-        config_path: &config,
-        env: &env,
-        requirements: &requirements,
-        command: gif_search::cli::Command::Home,
-        source: Some(source),
-        library: Some(library),
-        clipboard: None,
-        runner: None,
-        copy_once_dir: None,
-        clock: None,
-    })
-}
-
-fn render(mut state: AppState) -> Runtime<AppState> {
-    app::setup(&mut state, std::sync::Arc::new(|| {}));
-    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
-    runtime.on_key = Some(app::on_key);
-    runtime.poll = Some(app::poll);
-    runtime.frame(0.0);
-    runtime.frame(1.0 / 60.0);
-    runtime
-}
-
-fn advance(runtime: &mut Runtime<AppState>, frames: usize) {
-    for _ in 0..frames {
-        runtime.frame(1.0 / 60.0);
-    }
-}
-
-fn key_event(combo: &Combo) -> KeyEvent {
-    let key = match combo.key {
-        ComboKey::Text(character) => Key::Text(character.to_string()),
-        ComboKey::Enter => Key::Enter,
-        ComboKey::Escape => Key::Escape,
-        ComboKey::Left => Key::Left,
-        ComboKey::Right => Key::Right,
-        ComboKey::Up => Key::Up,
-        ComboKey::Down => Key::Down,
-    };
-    KeyEvent {
-        key,
-        mods: Mods {
-            ctrl: combo.ctrl,
-            cmd: combo.cmd,
-            shift: combo.shift,
-            alt: combo.alt,
-            ..Mods::default()
-        },
-    }
-}
-
-fn press(runtime: &mut Runtime<AppState>, action: Action) {
-    let combo = runtime.state.config.keybinds.get(action)[0].clone();
-    runtime.key(key_event(&combo));
-    advance(runtime, 2);
+    common::start(dir, library, Rc::new(EmptySource), None)
 }
 
 fn key(runtime: &mut Runtime<AppState>, key: Key) {
@@ -128,15 +42,6 @@ fn key(runtime: &mut Runtime<AppState>, key: Key) {
         key,
         mods: Mods::default(),
     });
-    advance(runtime, 2);
-}
-
-fn click(runtime: &mut Runtime<AppState>, key: &str) {
-    let (x, y) = runtime
-        .find(key)
-        .unwrap_or_else(|| panic!("{key} is on screen"));
-    runtime.pointer_down(x, y);
-    runtime.pointer_up(x, y);
     advance(runtime, 2);
 }
 
@@ -171,7 +76,7 @@ fn reopened_rows(dir: &Path) -> Vec<(String, Kind, String, String)> {
 
 /// Opens the modal on the selected item, replaces the name with `name` and presses Enter.
 fn rename_to(runtime: &mut Runtime<AppState>, name: &str) {
-    press(runtime, Action::Rename);
+    press(runtime, Action::Rename, 2);
     key(runtime, Key::Text(name.into()));
     key(runtime, Key::Enter);
 }
@@ -183,7 +88,7 @@ fn the_rename_binding_opens_the_shared_modal_with_the_name_selected() {
     let mut runtime = render(start(dir.path()));
     let item = selected(&runtime);
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
 
     assert!(
         runtime.find("modal-card").is_some(),
@@ -212,7 +117,6 @@ fn the_rename_binding_opens_the_shared_modal_with_the_name_selected() {
         .find(|element| element.key.as_deref() == Some("modal-primary"))
         .expect("a primary button");
     assert_eq!(primary.label.as_deref(), Some("Save"));
-    assert!(runtime.find("modal-secondary").is_none(), "only one button");
 }
 
 #[test]
@@ -253,7 +157,7 @@ fn the_save_button_renames() {
     with_files(dir.path(), &["cat.gif"]);
     let mut runtime = render(start(dir.path()));
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
     key(&mut runtime, Key::Text("Dog".into()));
     click(&mut runtime, "modal-primary");
 
@@ -269,7 +173,7 @@ fn escape_closes_the_modal_and_changes_nothing() {
     let before = reopened_rows(dir.path());
     let item = selected(&runtime);
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
     key(&mut runtime, Key::Text("Dog".into()));
     key(&mut runtime, Key::Escape);
 
@@ -336,7 +240,7 @@ fn an_unchanged_name_just_closes_the_modal() {
     let mut runtime = render(start(dir.path()));
     let manifest = fs::read(library_dir(dir.path()).join("manifest.json")).unwrap();
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
     key(&mut runtime, Key::Enter);
 
     assert!(runtime.state.modal.is_none());
@@ -402,7 +306,7 @@ fn rename_on_a_search_result_is_refused() {
     }];
     let mut runtime = render(state);
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
 
     assert!(runtime.state.modal.is_none(), "no modal opens");
     assert_eq!(
@@ -431,10 +335,10 @@ fn rename_does_nothing_on_the_import_screen() {
     let dir = tempfile::tempdir().unwrap();
     with_files(dir.path(), &["cat.gif"]);
     let mut runtime = render(start(dir.path()));
-    press(&mut runtime, Action::Import);
+    press(&mut runtime, Action::Import, 2);
     assert_eq!(runtime.state.mode, Mode::Import);
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
 
     assert!(runtime.state.modal.is_none());
     assert!(runtime.find("modal-card").is_none());
@@ -446,10 +350,10 @@ fn rename_does_not_fire_while_the_search_field_has_focus() {
     let dir = tempfile::tempdir().unwrap();
     with_files(dir.path(), &["cat.gif"]);
     let mut runtime = render(start(dir.path()));
-    press(&mut runtime, Action::FocusSearch);
+    press(&mut runtime, Action::FocusSearch, 2);
     assert_eq!(runtime.presented_focus_key(), Some("search"));
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
 
     assert!(runtime.state.modal.is_none());
     assert!(runtime.find("modal-card").is_none());
@@ -460,11 +364,11 @@ fn delete_does_not_fire_while_the_search_field_has_focus() {
     let dir = tempfile::tempdir().unwrap();
     with_files(dir.path(), &["cat.gif"]);
     let mut runtime = render(start(dir.path()));
-    press(&mut runtime, Action::FocusSearch);
+    press(&mut runtime, Action::FocusSearch, 2);
     assert_eq!(runtime.presented_focus_key(), Some("search"));
 
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
 
     assert!(runtime.state.delete_armed.is_none(), "delete does not arm");
     assert_eq!(runtime.state.status, None);
@@ -477,10 +381,10 @@ fn import_does_not_fire_while_the_search_field_has_focus() {
     let dir = tempfile::tempdir().unwrap();
     with_files(dir.path(), &["cat.gif"]);
     let mut runtime = render(start(dir.path()));
-    press(&mut runtime, Action::FocusSearch);
+    press(&mut runtime, Action::FocusSearch, 2);
     assert_eq!(runtime.presented_focus_key(), Some("search"));
 
-    press(&mut runtime, Action::Import);
+    press(&mut runtime, Action::Import, 2);
 
     assert_eq!(runtime.state.mode, Mode::Home);
 }
@@ -496,7 +400,7 @@ fn a_custom_rename_binding_opens_the_modal() {
         .set(Action::Rename, vec![Combo::parse("alt+n").unwrap()]);
     let mut runtime = render(state);
 
-    press(&mut runtime, Action::Rename);
+    press(&mut runtime, Action::Rename, 2);
 
     assert!(runtime.find("modal-card").is_some());
 }
@@ -508,9 +412,9 @@ fn grid_bindings_do_nothing_while_the_rename_modal_is_open() {
     let mut runtime = render(start(dir.path()));
     let selection = runtime.state.selected;
 
-    press(&mut runtime, Action::Rename);
-    press(&mut runtime, Action::Delete);
-    press(&mut runtime, Action::Import);
+    press(&mut runtime, Action::Rename, 2);
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Import, 2);
 
     assert!(runtime.state.delete_armed.is_none(), "delete does not arm");
     assert_eq!(runtime.state.mode, Mode::Home, "import does not open");

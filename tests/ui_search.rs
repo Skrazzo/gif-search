@@ -1,13 +1,16 @@
 //! Search submission, focus handoff, failures and pagination. Fake source only.
 
+mod common;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
 
+use common::{footer_text, key_event};
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::config::DEFAULT_PER_PAGE;
-use gif_search::keybinds::{Action, Combo, ComboKey};
+use gif_search::keybinds::{Action, Combo};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
 use gif_search::library::{Kind, Library, Source};
 use gif_search::ui::{grid, media};
@@ -65,28 +68,6 @@ fn page(ids: &[&str], has_next: bool) -> Page {
     }
 }
 
-fn key_event(combo: &Combo) -> KeyEvent {
-    let key = match combo.key {
-        ComboKey::Text(character) => Key::Text(character.to_string()),
-        ComboKey::Enter => Key::Enter,
-        ComboKey::Escape => Key::Escape,
-        ComboKey::Left => Key::Left,
-        ComboKey::Right => Key::Right,
-        ComboKey::Up => Key::Up,
-        ComboKey::Down => Key::Down,
-    };
-    KeyEvent {
-        key,
-        mods: Mods {
-            ctrl: combo.ctrl,
-            cmd: combo.cmd,
-            shift: combo.shift,
-            alt: combo.alt,
-            ..Mods::default()
-        },
-    }
-}
-
 fn runtime_with(source: Rc<FakeSource>, query: &str) -> Runtime<AppState> {
     let source_trait: Rc<dyn GifSource> = source;
     let mut state = AppState {
@@ -137,15 +118,6 @@ fn press_enter(runtime: &mut Runtime<AppState>) {
 
 fn frame(runtime: &mut Runtime<AppState>) {
     runtime.frame(1.0 / 60.0);
-}
-
-fn footer_text(runtime: &Runtime<AppState>) -> String {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("footer-hints"))
-        .and_then(|element| element.text)
-        .expect("footer hints exist")
 }
 
 #[test]

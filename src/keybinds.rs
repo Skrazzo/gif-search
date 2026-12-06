@@ -120,8 +120,19 @@ impl ComboKey {
             "down" => Ok(ComboKey::Down),
             _ => {
                 let mut chars = raw.chars();
+                // A named key's Mac glyph as a text key would render the same as the named key.
+                let glyph = [
+                    Self::Enter,
+                    Self::Escape,
+                    Self::Left,
+                    Self::Right,
+                    Self::Up,
+                    Self::Down,
+                ]
+                .into_iter()
+                .any(|named| mac_key_label(named) == raw);
                 match (chars.next(), chars.next()) {
-                    (Some(c), None) => Ok(ComboKey::Text(c.to_ascii_lowercase())),
+                    (Some(c), None) if !glyph => Ok(ComboKey::Text(c.to_ascii_lowercase())),
                     _ => Err(ComboError::UnknownKey(raw.to_string())),
                 }
             }
@@ -191,16 +202,27 @@ impl Combo {
 
     /// Whether this key event is exactly this combo.
     ///
-    /// Off macOS Rune reports Ctrl as both `ctrl` and `cmd`; `ctrl` combos accept that and
-    /// `cmd` is ignored, because the spec's defaults are Ctrl-based on every platform.
+    /// Off macOS Rune reports Ctrl as both `ctrl` and `cmd`; `ctrl` combos accept that, because
+    /// the spec's defaults are Ctrl-based on every platform. On macOS Cmd must match exactly, so
+    /// `cmd+d` never fires on a plain `d`.
     pub fn matches(&self, event: &KeyEvent) -> bool {
-        let mac = cfg!(target_os = "macos");
+        self.matches_on(event, Platform::current())
+    }
+
+    /// [`Combo::matches`] for an explicit platform (tests).
+    pub fn matches_on(&self, event: &KeyEvent, platform: Platform) -> bool {
+        let mac = platform == Platform::Mac;
         let ctrl = if mac {
             event.mods.ctrl
         } else {
             event.mods.ctrl || event.mods.cmd
         };
-        let cmd_ok = mac || !self.cmd;
+        // Off macOS a `cmd` combo can never match: Ctrl already reports as `cmd` there.
+        let cmd_ok = if mac {
+            self.cmd == event.mods.cmd
+        } else {
+            !self.cmd
+        };
 
         self.ctrl == ctrl
             && cmd_ok

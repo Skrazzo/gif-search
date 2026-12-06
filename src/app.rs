@@ -1,6 +1,6 @@
 //! App state, startup order and the root view.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -165,7 +165,7 @@ pub struct AppState {
     /// Files the startup scan found that are not adopted yet, oldest first; the footer counts them.
     pub optimise_queue: VecDeque<PathBuf>,
     /// The background pipeline run for the queue's first file, while it runs.
-    pub optimise_job: Option<mpsc::Receiver<Result<library::Prepared, library::ImportError>>>,
+    pub optimise_job: Option<mpsc::Receiver<Result<library::Prepared, library::SaveError>>>,
 }
 
 impl Default for AppState {
@@ -633,11 +633,7 @@ enum CopyOutcome {
 
 fn execute_copy(state: &mut AppState, request: CopyRequest, now: f64, tx: &mut Tx) -> bool {
     let image = request.image;
-    let outcome = if image {
-        copy_image(state, &request)
-    } else {
-        copy_gif(state, &request)
-    };
+    let outcome = copy(state, &request);
 
     match outcome {
         Ok(outcome) => {
@@ -662,147 +658,72 @@ fn execute_copy(state: &mut AppState, request: CopyRequest, now: f64, tx: &mut T
     true
 }
 
-fn copy_image(state: &mut AppState, request: &CopyRequest) -> Result<CopyOutcome, String> {
+/// Copies the request's item: a GIF copy takes the variant the item is, an image copy the WebP
+/// variant. A variant already in the library (including a search result whose id is cached)
+/// copies instantly and moves to the front, no matter which binding was used; otherwise it is
+/// fetched, then stored in the library or, for a copy-once, in the temp directory.
+fn copy(state: &mut AppState, request: &CopyRequest) -> Result<CopyOutcome, String> {
     let item = &request.item;
+    let kind = if request.image {
+        Kind::Webp
+    } else {
+        item.kind.unwrap_or(Kind::Gif)
+    };
     let cached = item
         .file
         .clone()
-        .filter(|_| item.kind == Some(Kind::Webp))
+        .filter(|_| !request.image || item.kind == Some(Kind::Webp))
         .or_else(|| {
-            state.library.as_ref().and_then(|library| {
-                library
-                    .find(&item.id, Kind::Webp)
-                    .map(|entry| library.path_for(entry))
-            })
-        });
-    if let Some(path) = cached {
-        if let Some(library) = state.library.as_mut() {
-            let _ = library.bump(&item.id, Kind::Webp);
-        }
-        state
-            .clipboard
-            .copy_file(&path)
-            .map_err(|error| error.to_string())?;
-        return Ok(CopyOutcome::Library);
-    }
-
-    if request.once {
-        fs::create_dir_all(&state.copy_once_dir).map_err(|error| {
-            format!(
-                "Could not create {}: {error}",
-                state.copy_once_dir.display()
-            )
-        })?;
-        let bytes = library::fetch_image_bytes(
-            state.source.as_ref(),
-            state.runner.as_ref(),
-            item,
-            &state.copy_once_dir,
-        )
-        .map_err(|error| error.to_string())?;
-        let path = state
-            .copy_once_dir
-            .join(format!("{}.webp", library::safe_stem(&item.id)));
-        library::write_atomic(&path, &bytes).map_err(|error| error.to_string())?;
-        if let Err(error) = state.clipboard.copy_file(&path) {
-            let _ = fs::remove_file(&path);
-            return Err(error.to_string());
-        }
-        return Ok(CopyOutcome::Once);
-    }
-
-    let added_at = (state.clock)();
-    let library = state
-        .library
-        .as_mut()
-        .ok_or_else(|| "Library unavailable".to_string())?;
-    let entry = library::save_webp(
-        library,
-        state.source.as_ref(),
-        item,
-        state.runner.as_ref(),
-        added_at,
-    )
-    .map_err(|error| error.to_string())?;
-    let path = library.path_for(&entry);
-    state
-        .clipboard
-        .copy_file(&path)
-        .map_err(|error| error.to_string())?;
-    Ok(CopyOutcome::Library)
-}
-
-fn copy_gif(state: &mut AppState, request: &CopyRequest) -> Result<CopyOutcome, String> {
-    let item = &request.item;
-    let kind = item.kind.unwrap_or(Kind::Gif);
-
-    // An item already in the library (including a search result whose id is cached) copies
-    // instantly and moves to the front, no matter which binding was used.
-    let cached = item.file.clone().or_else(|| {
-        state.library.as_ref().and_then(|library| {
+            let library = state.library.as_ref()?;
             library
                 .find(&item.id, kind)
                 .map(|entry| library.path_for(entry))
-        })
-    });
-    if let Some(path) = cached {
+        });
+
+    let (path, outcome) = if let Some(path) = cached {
         if let Some(library) = state.library.as_mut() {
             let _ = library.bump(&item.id, kind);
         }
-        state
-            .clipboard
-            .copy_file(&path)
-            .map_err(|error| error.to_string())?;
-        return Ok(CopyOutcome::Library);
-    }
-
-    if request.once {
-        fs::create_dir_all(&state.copy_once_dir).map_err(|error| {
-            format!(
-                "Could not create {}: {error}",
-                state.copy_once_dir.display()
-            )
-        })?;
-        let bytes = library::fetch_gif_bytes(
+        (path, CopyOutcome::Library)
+    } else if request.once {
+        let dir = &state.copy_once_dir;
+        fs::create_dir_all(dir)
+            .map_err(|error| format!("Could not create {}: {error}", dir.display()))?;
+        let bytes = library::fetch(
+            kind,
             state.source.as_ref(),
             state.runner.as_ref(),
             item,
-            &state.copy_once_dir,
+            dir,
         )
         .map_err(|error| error.to_string())?
         .bytes;
-        let path = state.copy_once_dir.join(format!(
+        let path = dir.join(format!(
             "{}.{}",
             library::safe_stem(&item.id),
             kind.extension()
         ));
         library::write_atomic(&path, &bytes).map_err(|error| error.to_string())?;
-        if let Err(error) = state.clipboard.copy_file(&path) {
-            let _ = fs::remove_file(&path);
-            return Err(error.to_string());
-        }
-        return Ok(CopyOutcome::Once);
-    }
+        (path, CopyOutcome::Once)
+    } else {
+        let added_at = (state.clock)();
+        let library = state
+            .library
+            .as_mut()
+            .ok_or_else(|| "Library unavailable".to_string())?;
+        let (source, runner) = (state.source.as_ref(), state.runner.as_ref());
+        let entry = library::save(kind, library, source, item, runner, added_at)
+            .map_err(|error| error.to_string())?;
+        (library.path_for(&entry), CopyOutcome::Library)
+    };
 
-    let added_at = (state.clock)();
-    let library = state
-        .library
-        .as_mut()
-        .ok_or_else(|| "Library unavailable".to_string())?;
-    let entry = library::save_gif(
-        library,
-        state.source.as_ref(),
-        item,
-        state.runner.as_ref(),
-        added_at,
-    )
-    .map_err(|error| error.to_string())?;
-    let path = library.path_for(&entry);
-    state
-        .clipboard
-        .copy_file(&path)
-        .map_err(|error| error.to_string())?;
-    Ok(CopyOutcome::Library)
+    if let Err(error) = state.clipboard.copy_file(&path) {
+        if matches!(outcome, CopyOutcome::Once) {
+            let _ = fs::remove_file(&path);
+        }
+        return Err(error.to_string());
+    }
+    Ok(outcome)
 }
 
 /// Applies one request's result, ignoring responses from an older generation. Returns whether
@@ -820,16 +741,20 @@ pub fn apply_page(
     }
 
     match result {
-        Ok(page) => {
+        Ok(mut page) => {
             state.page = page_number;
             state.has_next = page.has_next;
-            let page_was_empty = page.items.is_empty();
             if page_number <= 1 {
-                state.items = page.items;
+                state.items.clear();
                 state.selected = 0;
-            } else {
-                state.items.extend(page.items);
             }
+            // An id Klipy repeats (within a page or across pages) would give two cells one key.
+            let mut seen: HashSet<String> =
+                state.items.iter().map(|item| item.id.clone()).collect();
+            page.items.retain(|item| seen.insert(item.id.clone()));
+            // A page of only repeats counts as the end, or pagination would wait on it forever.
+            let page_was_empty = page.items.is_empty();
+            state.items.extend(page.items);
 
             if page_number <= 1 && state.items.is_empty() {
                 state.status = Some("No results.".to_string());
@@ -993,7 +918,7 @@ fn advance_import(state: &mut AppState, now: f64) -> bool {
     let runner = state.runner.clone();
     let result = match state.library.as_mut() {
         Some(library) => library::import_file(library, runner.as_ref(), &path, compress, added_at),
-        None => Err(library::ImportError::Unsupported),
+        None => Err(library::SaveError::Unsupported),
     };
     if result.is_err() {
         state.import_skipped += 1;
@@ -1037,7 +962,7 @@ fn advance_optimise(state: &mut AppState) -> bool {
             Some(job) => match job.try_recv() {
                 Ok(result) => result.map(Some),
                 Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => Err(library::ImportError::Unsupported),
+                Err(mpsc::TryRecvError::Disconnected) => Err(library::SaveError::Unsupported),
             },
             None if library::needs_rewrite(&path) => {
                 // `setup` provides the waker; until then (and in tests without it) the job waits.
@@ -1387,13 +1312,13 @@ fn on_modal_action(state: &mut AppState, action: ModalAction, tx: &mut Tx) {
             _ => {}
         },
         Mode::ErrorModal => {
-            if matches!(action, ModalAction::Primary | ModalAction::Secondary) {
+            if matches!(action, ModalAction::Primary) {
                 tx.quit();
             }
         }
         _ if state.renaming.is_some() => match action {
             ModalAction::Submit(name) => submit_rename(state, &name, tx),
-            ModalAction::Secondary => close_rename(state, tx),
+            ModalAction::Dismiss => close_rename(state, tx),
             _ => {}
         },
         _ => {}

@@ -1,5 +1,7 @@
 //! Import pipeline: one file per tick, copies only, compression and WebP rules, skips.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -7,24 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use gif_search::app::{
-    self, AppState, Mode, STATUS_IMPORTED, STATUS_IMPORTING, StartOptions, view,
-};
+use common::{advance, fixture, footer_text, open_import, render};
+use gif_search::app::{AppState, Mode, STATUS_IMPORTED, STATUS_IMPORTING};
 use gif_search::command::{CommandError, CommandRunner};
-use gif_search::keybinds::Action;
-use gif_search::klipy::{GifSource, KlipyError, Page};
+use gif_search::klipy::EmptySource;
 use gif_search::library::{Kind, Library, MAX_GIF_BYTES};
-use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
-
-#[derive(Default)]
-struct FakeSource;
-
-impl GifSource for FakeSource {
-    fn search(&self, _query: &str, _page: u32, _per_page: u32) -> Result<Page, KlipyError> {
-        Ok(Page::default())
-    }
-}
+use rune::Runtime;
 
 #[derive(Default)]
 struct FakeRunner {
@@ -82,80 +72,9 @@ impl CommandRunner for FakeRunner {
     }
 }
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join(name)
-}
-
-fn requirements() -> RequirementsEnv {
-    RequirementsEnv {
-        os: Os::Linux,
-        session: Session::Wayland,
-        path: vec![PathBuf::from("/usr/bin")],
-        is_executable: Box::new(|_| true),
-    }
-}
-
 fn start(dir: &Path, runner: Arc<FakeRunner>) -> AppState {
-    let config = dir.join("config.toml");
-    fs::write(&config, "api_key = \"test-key\"\n").unwrap();
-    let home = dir.to_string_lossy().into_owned();
-    let env = move |name: &str| (name == "HOME").then(|| home.clone());
-    let requirements = requirements();
-    let source: Rc<dyn GifSource> = Rc::new(FakeSource);
     let library = Library::open(dir.join("library")).unwrap();
-    let runner: Arc<dyn CommandRunner + Send + Sync> = runner;
-
-    app::start(StartOptions {
-        config_path: &config,
-        env: &env,
-        requirements: &requirements,
-        command: gif_search::cli::Command::Home,
-        source: Some(source),
-        library: Some(library),
-        clipboard: None,
-        runner: Some(runner),
-        copy_once_dir: None,
-        clock: None,
-    })
-}
-
-fn render(mut state: AppState) -> Runtime<AppState> {
-    app::setup(&mut state, std::sync::Arc::new(|| {}));
-    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
-    runtime.on_key = Some(app::on_key);
-    runtime.poll = Some(app::poll);
-    runtime.frame(0.0);
-    runtime.frame(1.0 / 60.0);
-    runtime
-}
-
-fn advance(runtime: &mut Runtime<AppState>, frames: usize) {
-    for _ in 0..frames {
-        runtime.frame(1.0 / 60.0);
-    }
-}
-
-fn open_import(runtime: &mut Runtime<AppState>) {
-    let combo = runtime.state.config.keybinds.get(Action::Import)[0].clone();
-    let key = match combo.key {
-        gif_search::keybinds::ComboKey::Text(character) => Key::Text(character.to_string()),
-        other => panic!("unexpected import binding {other:?}"),
-    };
-    runtime.key(KeyEvent {
-        key,
-        mods: Mods {
-            ctrl: combo.ctrl,
-            cmd: combo.cmd,
-            shift: combo.shift,
-            alt: combo.alt,
-            ..Mods::default()
-        },
-    });
-    advance(runtime, 2);
-    assert_eq!(runtime.state.mode, Mode::Import);
+    common::start(dir, library, Rc::new(EmptySource), Some(runner))
 }
 
 fn queue(runtime: &mut Runtime<AppState>, paths: &[PathBuf]) {
@@ -567,13 +486,4 @@ fn the_import_button_starts_the_batch() {
         runtime.state.import_running || runtime.state.mode == Mode::Home,
         "the button starts the batch"
     );
-}
-
-fn footer_text(runtime: &Runtime<AppState>) -> String {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("footer-hints"))
-        .and_then(|element| element.text)
-        .unwrap_or_default()
 }

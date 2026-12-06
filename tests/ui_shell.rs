@@ -1,25 +1,15 @@
 //! App shell: grid maths, selection, filtering and the footer.
 
-use std::cell::RefCell;
+mod common;
+
 use std::rc::Rc;
 
+use common::{QuerySource, click, element, footer_text, key_event, rect};
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::keybinds::{Action, Combo, ComboKey, Keybinds};
-use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
+use gif_search::klipy::{GifResult, GifSource};
 use gif_search::ui::{footer, grid, media};
 use rune::{Cursor, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
-
-#[derive(Default)]
-struct FakeSource {
-    calls: RefCell<Vec<String>>,
-}
-
-impl GifSource for FakeSource {
-    fn search(&self, query: &str, _page: u32, _per_page: u32) -> Result<Page, KlipyError> {
-        self.calls.borrow_mut().push(query.to_string());
-        Ok(Page::default())
-    }
-}
 
 fn item(id: &str, title: &str) -> GifResult {
     GifResult {
@@ -55,63 +45,6 @@ fn press(runtime: &mut Runtime<AppState>, event: KeyEvent) {
     for _ in 0..2 {
         runtime.frame(1.0 / 60.0);
     }
-}
-
-/// Turns a configured binding into the key event it stands for, so tests never repeat the
-/// binding list as data.
-fn key_event(combo: &Combo) -> KeyEvent {
-    let key = match combo.key {
-        ComboKey::Text(c) => Key::Text(c.to_string()),
-        ComboKey::Enter => Key::Enter,
-        ComboKey::Escape => Key::Escape,
-        ComboKey::Left => Key::Left,
-        ComboKey::Right => Key::Right,
-        ComboKey::Up => Key::Up,
-        ComboKey::Down => Key::Down,
-    };
-    KeyEvent {
-        key,
-        mods: Mods {
-            ctrl: combo.ctrl,
-            cmd: combo.cmd,
-            shift: combo.shift,
-            alt: combo.alt,
-            ..Mods::default()
-        },
-    }
-}
-
-fn footer_text(runtime: &Runtime<AppState>) -> String {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("footer-hints"))
-        .and_then(|element| element.text)
-        .expect("footer hints exist")
-}
-
-fn click(runtime: &mut Runtime<AppState>, key: &str) {
-    let (x, y) = runtime.find(key).unwrap_or_else(|| panic!("{key} exists"));
-    runtime.pointer_down(x, y);
-    runtime.pointer_up(x, y);
-    for _ in 0..2 {
-        runtime.frame(1.0 / 60.0);
-    }
-}
-
-fn rect(runtime: &Runtime<AppState>, key: &str) -> [f32; 4] {
-    runtime
-        .presented(key)
-        .unwrap_or_else(|| panic!("{key} exists"))
-        .0
-}
-
-fn element(runtime: &Runtime<AppState>, key: &str) -> rune::ElementInfo {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some(key))
-        .unwrap_or_else(|| panic!("{key} exists"))
 }
 
 /// Resizes the window and settles the layout feedback (`grid_width`) and the cell springs.
@@ -532,7 +465,7 @@ fn typing_filters_the_library_case_insensitively_and_clamps_selection() {
 
 #[test]
 fn filtering_never_calls_the_source() {
-    let fake = Rc::new(FakeSource::default());
+    let fake = Rc::new(QuerySource::default());
     let source: Rc<dyn GifSource> = fake.clone();
     let mut state = state_with(vec![item("a", "Cat"), item("b", "Dog")]);
     state.source = source;

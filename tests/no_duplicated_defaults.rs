@@ -4,35 +4,31 @@
 //! from the production source, so changing a default never changes this test — only tests
 //! that copied the old default fail.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+mod common;
 
+use std::fs;
+use std::path::Path;
+
+use common::{relative_to_manifest, rust_sources};
 use gif_search::app::WINDOW_SIZE;
 use gif_search::config::DEFAULT_PER_PAGE;
 use gif_search::keybinds::{self, Keybinds};
 use gif_search::theme::palette;
 use gif_search::ui::footer;
 
+/// Every test source, `tests/common/` included, as `(relative path, contents)`.
 fn test_sources() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut out = Vec::new();
-
-    for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {dir:?}: {e}")) {
-        let path: PathBuf = entry.expect("directory entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "no_duplicated_defaults.rs" {
-            continue;
-        }
-        let source = fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        out.push((name, source));
-    }
-
-    out.sort();
-    out
+    rust_sources(&dir)
+        .into_iter()
+        .map(|path| (relative_to_manifest(&path), path))
+        .filter(|(name, _)| name != "tests/no_duplicated_defaults.rs")
+        .map(|(name, path)| {
+            let source = fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+            (name, source)
+        })
+        .collect()
 }
 
 /// Every literal a test must derive from its source instead of copying.

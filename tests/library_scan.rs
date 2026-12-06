@@ -1,5 +1,7 @@
 //! Startup scan: self-healing the manifest and feeding the home grid from the library.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -7,15 +9,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-use gif_search::app::{self, AppState, StartOptions, view};
+use common::{cell_keys, fixture, footer_text, press, render};
+use gif_search::app::{self, AppState, view};
 use gif_search::command::{CommandError, CommandRunner};
 use gif_search::keybinds::Action;
-use gif_search::klipy::{EmptySource, GifSource};
+use gif_search::klipy::EmptySource;
 use gif_search::library::manifest::{Kind, MANIFEST_NAME, Manifest};
 use gif_search::library::{self, Library, MAX_GIF_BYTES};
-use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
 use gif_search::ui::footer;
-use rune::{Env, Key, KeyEvent, Runtime};
+use rune::{Env, Runtime};
 
 /// What the fake `magick` writes for a first-frame WebP: WebP magic, distinct from every fixture.
 const CONVERTED: &[u8] = b"RIFF\x10\0\0\0WEBPVP8 converted";
@@ -85,22 +87,6 @@ impl CommandRunner for FakeRunner {
     }
 }
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join(name)
-}
-
-fn requirements() -> RequirementsEnv {
-    RequirementsEnv {
-        os: Os::Linux,
-        session: Session::Wayland,
-        path: vec![PathBuf::from("/usr/bin")],
-        is_executable: Box::new(|_| true),
-    }
-}
-
 fn library_in(dir: &Path) -> Library {
     Library::open(dir).unwrap()
 }
@@ -110,46 +96,7 @@ fn start(config_dir: &Path, library: Library) -> AppState {
 }
 
 fn start_with(config_dir: &Path, library: Library, runner: Arc<FakeRunner>) -> AppState {
-    let config_path = config_dir.join("config.toml");
-    fs::write(&config_path, "api_key = \"test-key\"\n").unwrap();
-    let home = config_dir.to_string_lossy().into_owned();
-    let env = move |name: &str| (name == "HOME").then(|| home.clone());
-    let requirements = requirements();
-    let source: Rc<dyn GifSource> = Rc::new(EmptySource);
-
-    app::start(StartOptions {
-        config_path: &config_path,
-        env: &env,
-        requirements: &requirements,
-        command: gif_search::cli::Command::Home,
-        source: Some(source),
-        library: Some(library),
-        clipboard: None,
-        runner: Some(runner),
-        copy_once_dir: None,
-        clock: None,
-    })
-}
-
-fn render(mut state: AppState) -> Runtime<AppState> {
-    app::setup(&mut state, Arc::new(|| {}));
-    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
-    runtime.on_key = Some(app::on_key);
-    runtime.poll = Some(app::poll);
-    runtime.frame(0.0);
-    runtime.frame(1.0 / 60.0);
-    runtime
-}
-
-fn cell_keys(runtime: &Runtime<AppState>) -> Vec<String> {
-    let mut keys: Vec<String> = runtime
-        .elements()
-        .into_iter()
-        .filter_map(|element| element.key)
-        .filter(|key| key.starts_with("cell-") && !key.ends_with("-image"))
-        .collect();
-    keys.sort();
-    keys
+    common::start(config_dir, library, Rc::new(EmptySource), Some(runner))
 }
 
 fn write_gif(path: &Path) {
@@ -350,15 +297,6 @@ fn big_gif_bytes() -> Vec<u8> {
     let mut bytes = fs::read(fixture("square.gif")).unwrap();
     bytes.resize(MAX_GIF_BYTES as usize + 1, 0xff);
     bytes
-}
-
-fn footer_text(runtime: &Runtime<AppState>) -> String {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some("footer-hints"))
-        .and_then(|element| element.text)
-        .expect("footer text")
 }
 
 fn home_hints(runtime: &Runtime<AppState>) -> String {
@@ -714,18 +652,7 @@ fn the_app_stays_usable_while_a_file_is_optimised() {
 
     // The pipeline is blocked inside `magick`; frames must not wait for it.
     let before = Instant::now();
-    let combo = runtime.state.config.keybinds.get(Action::MoveRight)[0].clone();
-    let key = match combo.key {
-        gif_search::keybinds::ComboKey::Text(c) => Key::Text(c.to_string()),
-        gif_search::keybinds::ComboKey::Right => Key::Right,
-        other => panic!("unexpected move_right key {other:?}"),
-    };
-    runtime.key(KeyEvent {
-        key,
-        mods: Default::default(),
-    });
-    runtime.frame(1.0 / 60.0);
-    runtime.frame(1.0 / 60.0);
+    press(&mut runtime, Action::MoveRight, 2);
     assert!(
         before.elapsed() < Duration::from_secs(2),
         "a frame waited for the pipeline: {:?}",
@@ -830,7 +757,7 @@ fn a_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     assert!(
         matches!(
             &result,
-            Err(library::ImportError::Library(library::LibraryError::Io { path: failed, .. }))
+            Err(library::SaveError::Library(library::LibraryError::Io { path: failed, .. }))
                 if failed == &path
         ),
         "{result:?}"
@@ -859,20 +786,7 @@ fn other_footer_messages_take_precedence_over_the_optimising_count() {
     assert!(footer_text(&runtime).starts_with("Optimising "));
 
     let combo = runtime.state.config.keybinds.get(Action::Delete)[0].clone();
-    runtime.key(KeyEvent {
-        key: Key::Text(match combo.key {
-            gif_search::keybinds::ComboKey::Text(c) => c.to_string(),
-            other => panic!("unexpected delete key {other:?}"),
-        }),
-        mods: rune::Mods {
-            ctrl: combo.ctrl,
-            cmd: combo.cmd,
-            shift: combo.shift,
-            alt: combo.alt,
-            ..Default::default()
-        },
-    });
-    runtime.frame(1.0 / 60.0);
+    press(&mut runtime, Action::Delete, 1);
 
     assert_eq!(
         footer_text(&runtime),
@@ -980,7 +894,7 @@ fn a_png_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     assert!(
         matches!(
             &result,
-            Err(library::ImportError::Library(library::LibraryError::Io { path: failed, .. }))
+            Err(library::SaveError::Library(library::LibraryError::Io { path: failed, .. }))
                 if failed == &path
         ),
         "{result:?}"
@@ -1002,14 +916,16 @@ fn temp_files_of_an_earlier_run_are_removed_and_nothing_else() {
     let other = me.wrapping_add(1);
     let stale = [
         format!(".gif-search-{other}.3.compressed.gif"),
-        format!(".big.gif.{other}.4.tmp"),
-        format!(".manifest.json.{other}.5.tmp"),
+        format!(".gif-search-{other}.4.big.gif.tmp"),
+        format!(".gif-search-{other}.5.manifest.json.tmp"),
     ];
     let kept = [
         format!(".gif-search-{me}.6.gif"),
-        format!(".big.gif.{me}.7.tmp"),
+        format!(".gif-search-{me}.7.big.gif.tmp"),
         ".directory".to_string(),
         ".notes.tmp".to_string(),
+        // Shaped like the old `.<name>.<pid>.<n>.tmp` temps, but a user's file.
+        format!(".notes.{other}.1.tmp"),
     ];
     for name in stale.iter().chain(&kept) {
         fs::write(dir.path().join(name), b"temp").unwrap();

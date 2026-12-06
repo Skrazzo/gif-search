@@ -17,6 +17,12 @@ pub enum Screen {
 /// Hints built from the configured bindings for one screen, never hard-coded. Each key sits in
 /// square brackets so [`view`] can paint it in the accent colour over the muted description.
 pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
+    let key = |action: Action| {
+        keybinds
+            .get(action)
+            .first()
+            .map(|combo| format!("[{}]", combo.render()))
+    };
     let mut parts = Vec::new();
     let movement: Vec<String> = [
         Action::MoveLeft,
@@ -24,64 +30,42 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
         Action::MoveUp,
         Action::MoveRight,
     ]
-    .iter()
-    .filter_map(|action| {
-        keybinds
-            .get(*action)
-            .first()
-            .map(|combo| format!("[{}]", combo.render()))
-    })
+    .into_iter()
+    .filter_map(key)
     .collect();
     if !movement.is_empty() {
         parts.push(format!("{} move", movement.join(" ")));
     }
 
     // The import grid's `delete` drops a file from the queue and `quit` goes back, so they read
-    // "remove" and "back" there.
-    if screen == Screen::Import {
-        for (action, label) in [(Action::Delete, "remove"), (Action::Quit, "back")] {
-            if let Some(combo) = keybinds.get(action).first() {
-                parts.push(format!("[{}] {label}", combo.render()));
-            }
-        }
-        return parts.join("  ·  ");
-    }
-
-    for (action, label) in [
-        (Action::Copy, "copy"),
-        (Action::CopyOnce, "copy once"),
-        (Action::CopyImage, "image"),
-        (Action::CopyImageOnce, "image once"),
-    ] {
-        if let Some(combo) = keybinds.get(action).first() {
-            parts.push(format!("[{}] {label}", combo.render()));
-        }
-    }
-
-    if screen == Screen::Home {
-        for (action, label) in [
+    // "remove" and "back" there. On Klipy results `quit` goes back to the library; only home quits.
+    let labelled: &[(Action, &str)] = match screen {
+        Screen::Import => &[(Action::Delete, "remove"), (Action::Quit, "back")],
+        Screen::Search => &[
+            (Action::Copy, "copy"),
+            (Action::CopyOnce, "copy once"),
+            (Action::CopyImage, "image"),
+            (Action::CopyImageOnce, "image once"),
+            (Action::FocusSearch, "search"),
+            (Action::Quit, "back"),
+        ],
+        Screen::Home => &[
+            (Action::Copy, "copy"),
+            (Action::CopyOnce, "copy once"),
+            (Action::CopyImage, "image"),
+            (Action::CopyImageOnce, "image once"),
             (Action::Delete, "delete"),
             (Action::Rename, "rename"),
             (Action::Import, "import"),
-        ] {
-            if let Some(combo) = keybinds.get(action).first() {
-                parts.push(format!("[{}] {label}", combo.render()));
-            }
-        }
-    }
-
-    // On Klipy results `quit` goes back to the library; only home quits.
-    let quit = if screen == Screen::Search {
-        "back"
-    } else {
-        "quit"
+            (Action::FocusSearch, "search"),
+            (Action::Quit, "quit"),
+        ],
     };
-    for (action, label) in [(Action::FocusSearch, "search"), (Action::Quit, quit)] {
-        if let Some(combo) = keybinds.get(action).first() {
-            parts.push(format!("[{}] {label}", combo.render()));
+    for (action, label) in labelled {
+        if let Some(key) = key(*action) {
+            parts.push(format!("{key} {label}"));
         }
     }
-
     parts.join("  ·  ")
 }
 

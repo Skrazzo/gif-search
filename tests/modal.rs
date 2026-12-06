@@ -15,7 +15,7 @@ struct TestState {
     submissions: Vec<String>,
     link_urls: Vec<String>,
     primary: usize,
-    secondary: usize,
+    dismissed: usize,
 }
 
 fn on_action(state: &mut TestState, action: ModalAction, _tx: &mut Tx) {
@@ -23,7 +23,7 @@ fn on_action(state: &mut TestState, action: ModalAction, _tx: &mut Tx) {
         ModalAction::Submit(value) => state.submissions.push(value),
         ModalAction::Link(url) => state.link_urls.push(url),
         ModalAction::Primary => state.primary += 1,
-        ModalAction::Secondary => state.secondary += 1,
+        ModalAction::Dismiss => state.dismissed += 1,
     }
 }
 
@@ -202,12 +202,10 @@ fn hovering_the_link_and_every_button_shows_the_pointer_cursor() {
     let mut rt = runtime();
     set_modal(
         &mut rt,
-        Modal::new("Question", "Continue?")
-            .with_link("Docs", "https://example.com")
-            .with_secondary("Quit"),
+        Modal::new("Question", "Continue?").with_link("Docs", "https://example.com"),
     );
 
-    for key in ["modal-link", "modal-secondary", "modal-primary"] {
+    for key in ["modal-link", "modal-primary"] {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} exists"));
         rt.pointer_move(x, y);
         assert_eq!(rt.cursor(), Cursor::Pointer, "{key} shows a pointing hand");
@@ -215,26 +213,13 @@ fn hovering_the_link_and_every_button_shows_the_pointer_cursor() {
 }
 
 #[test]
-fn a_secondary_button_dismisses_and_escape_dismisses_when_it_exists() {
-    let mut rt = runtime();
-    set_modal(
-        &mut rt,
-        Modal::new("Question", "Continue?").with_secondary("Quit"),
-    );
-
-    key(&mut rt, escape());
-
-    assert_eq!(rt.state.secondary, 1);
-}
-
-#[test]
-fn escape_is_ignored_without_a_secondary_action() {
+fn escape_is_ignored_unless_the_modal_is_dismissable() {
     let mut rt = runtime();
     set_modal(&mut rt, Modal::new("Cannot close", "Fix it first."));
 
     key(&mut rt, escape());
 
-    assert_eq!(rt.state.secondary, 0);
+    assert_eq!(rt.state.dismissed, 0);
     assert!(rt.find("modal-card").is_some(), "modal stays mounted");
 }
 
@@ -250,10 +235,8 @@ fn a_long_message_wraps_and_keeps_the_buttons_in_frame() {
         .expect("message exists");
     assert!(message.wrap, "long messages wrap");
 
-    for key in ["modal-primary", "modal-secondary"] {
-        let Some(([x, y, width, height], _)) = rt.presented(key) else {
-            continue;
-        };
+    for key in ["modal-primary"] {
+        let ([x, y, width, height], _) = rt.presented(key).expect("primary button");
         assert!(
             x >= 0.0 && y >= 0.0,
             "{key} starts inside the frame: {x},{y}"
@@ -267,7 +250,7 @@ fn a_long_message_wraps_and_keeps_the_buttons_in_frame() {
 }
 
 #[test]
-fn a_dismissable_modal_closes_on_escape_without_a_secondary_button() {
+fn escape_dismisses_a_dismissable_modal() {
     let mut rt = runtime();
     set_modal(
         &mut rt,
@@ -276,25 +259,14 @@ fn a_dismissable_modal_closes_on_escape_without_a_secondary_button() {
 
     key(&mut rt, escape());
 
-    assert_eq!(rt.state.secondary, 1, "Escape reports the dismissal");
-    assert!(rt.find("modal-secondary").is_none(), "no second button");
+    assert_eq!(rt.state.dismissed, 1, "Escape reports the dismissal");
 }
 
 #[test]
 fn the_card_input_and_buttons_share_the_8_radius() {
     let mut rt = runtime();
-    set_modal(
-        &mut rt,
-        Modal::new("Rename", "New name.")
-            .with_input()
-            .with_secondary("Cancel"),
-    );
-    for key in [
-        "modal-card",
-        "modal-input",
-        "modal-primary",
-        "modal-secondary",
-    ] {
+    set_modal(&mut rt, Modal::new("Rename", "New name.").with_input());
+    for key in ["modal-card", "modal-input", "modal-primary"] {
         let radius = rt
             .elements()
             .into_iter()

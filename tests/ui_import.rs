@@ -1,18 +1,20 @@
 //! Import screen: header, drop zone, one row of controls and the shared grid of dropped files,
 //! which has focus, decodes lazily and loses a file to one `delete` press.
 
+mod common;
+
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gif_search::app::{self, AppState, Mode, StartOptions, view};
-use gif_search::keybinds::{Action, Combo, ComboKey};
+use common::{advance, click, element, fixture, open_import, press, rect, render};
+use gif_search::app::{self, AppState, Mode};
+use gif_search::keybinds::{Action, Combo};
 use gif_search::klipy::{GifResult, GifSource, KlipyError, Page};
 use gif_search::library::Library;
-use gif_search::requirements::{Env as RequirementsEnv, Os, Session};
 use gif_search::ui::{grid, media};
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Key, KeyEvent, Mods, Runtime};
 
 const SCALE: f32 = 2.0;
 
@@ -29,95 +31,13 @@ impl GifSource for FakeSource {
     }
 }
 
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join(name)
-}
-
-fn requirements() -> RequirementsEnv {
-    RequirementsEnv {
-        os: Os::Linux,
-        session: Session::Wayland,
-        path: vec![PathBuf::from("/usr/bin")],
-        is_executable: Box::new(|_| true),
-    }
-}
-
 fn start(dir: &Path) -> AppState {
     start_with(dir, Rc::new(FakeSource::default()))
 }
 
 fn start_with(dir: &Path, source: Rc<dyn GifSource>) -> AppState {
-    let config = dir.join("config.toml");
-    fs::write(&config, "api_key = \"test-key\"\n").unwrap();
-    let home = dir.to_string_lossy().into_owned();
-    let env = move |name: &str| (name == "HOME").then(|| home.clone());
-    let requirements = requirements();
     let library = Library::open(dir.join("library")).unwrap();
-
-    app::start(StartOptions {
-        config_path: &config,
-        env: &env,
-        requirements: &requirements,
-        command: gif_search::cli::Command::Home,
-        source: Some(source),
-        library: Some(library),
-        clipboard: None,
-        runner: None,
-        copy_once_dir: None,
-        clock: None,
-    })
-}
-
-fn render(mut state: AppState) -> Runtime<AppState> {
-    app::setup(&mut state, std::sync::Arc::new(|| {}));
-    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, SCALE));
-    runtime.on_key = Some(app::on_key);
-    runtime.poll = Some(app::poll);
-    runtime.frame(0.0);
-    runtime.frame(1.0 / 60.0);
-    runtime
-}
-
-fn advance(runtime: &mut Runtime<AppState>, frames: usize) {
-    for _ in 0..frames {
-        runtime.frame(1.0 / 60.0);
-    }
-}
-
-fn key_event(combo: &Combo) -> KeyEvent {
-    let key = match combo.key {
-        ComboKey::Text(character) => Key::Text(character.to_string()),
-        ComboKey::Enter => Key::Enter,
-        ComboKey::Escape => Key::Escape,
-        ComboKey::Left => Key::Left,
-        ComboKey::Right => Key::Right,
-        ComboKey::Up => Key::Up,
-        ComboKey::Down => Key::Down,
-    };
-    KeyEvent {
-        key,
-        mods: Mods {
-            ctrl: combo.ctrl,
-            cmd: combo.cmd,
-            shift: combo.shift,
-            alt: combo.alt,
-            ..Mods::default()
-        },
-    }
-}
-
-fn press(runtime: &mut Runtime<AppState>, action: Action) {
-    let combo = runtime.state.config.keybinds.get(action)[0].clone();
-    runtime.key(key_event(&combo));
-    advance(runtime, 2);
-}
-
-fn open_import(runtime: &mut Runtime<AppState>) {
-    press(runtime, Action::Import);
-    assert_eq!(runtime.state.mode, Mode::Import);
+    common::start(dir, library, source, None)
 }
 
 fn drop_paths(runtime: &mut Runtime<AppState>, paths: Vec<PathBuf>) {
@@ -138,28 +58,6 @@ fn files(dir: &Path, count: usize) -> Vec<PathBuf> {
     (0..count)
         .map(|index| copy_fixture(&files, "square.gif", &format!("p{index:03}.gif")))
         .collect()
-}
-
-fn rect(runtime: &Runtime<AppState>, key: &str) -> [f32; 4] {
-    runtime
-        .presented(key)
-        .unwrap_or_else(|| panic!("{key} is laid out"))
-        .0
-}
-
-fn element(runtime: &Runtime<AppState>, key: &str) -> rune::ElementInfo {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some(key))
-        .unwrap_or_else(|| panic!("{key} is in the tree"))
-}
-
-fn click(runtime: &mut Runtime<AppState>, key: &str) {
-    let (x, y) = runtime.find(key).unwrap_or_else(|| panic!("{key} shows"));
-    runtime.pointer_down(x, y);
-    runtime.pointer_up(x, y);
-    advance(runtime, 2);
 }
 
 /// The queued file at `index`, as the grid shows it.
@@ -417,7 +315,7 @@ fn delete_mid_batch_keeps_the_queue() {
     click(&mut runtime, "import-start");
     assert!(runtime.state.import_running);
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
 
     let queued: Vec<_> = runtime
         .state
@@ -434,7 +332,7 @@ fn delete_on_an_empty_import_queue_does_nothing() {
     let mut runtime = render(start(dir.path()));
     open_import(&mut runtime);
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
 
     assert!(runtime.state.import_items.is_empty());
     assert_eq!(runtime.state.mode, Mode::Import);
@@ -704,19 +602,19 @@ fn the_import_grid_has_focus_and_movement_moves_a_clamped_selection() {
     let columns = grid::columns(runtime.state.grid_width);
     assert!(columns < 6, "two rows");
 
-    press(&mut runtime, Action::MoveRight);
+    press(&mut runtime, Action::MoveRight, 2);
     assert_eq!(runtime.state.selected, 1);
-    press(&mut runtime, Action::MoveDown);
+    press(&mut runtime, Action::MoveDown, 2);
     assert_eq!(runtime.state.selected, (1 + columns).min(5));
-    press(&mut runtime, Action::MoveDown);
+    press(&mut runtime, Action::MoveDown, 2);
     assert_eq!(runtime.state.selected, (1 + columns).min(5), "clamped");
     for _ in 0..8 {
-        press(&mut runtime, Action::MoveRight);
+        press(&mut runtime, Action::MoveRight, 2);
     }
     assert_eq!(runtime.state.selected, 5, "clamped to the list");
-    press(&mut runtime, Action::MoveUp);
+    press(&mut runtime, Action::MoveUp, 2);
     assert_eq!(runtime.state.selected, 5 - columns);
-    press(&mut runtime, Action::MoveLeft);
+    press(&mut runtime, Action::MoveLeft, 2);
     assert_eq!(runtime.state.selected, 4 - columns);
 
     advance(&mut runtime, 20);
@@ -752,7 +650,7 @@ fn the_selection_stays_scrolled_into_view() {
     drop_paths(&mut runtime, files(dir.path(), 40));
 
     for _ in 0..6 {
-        press(&mut runtime, Action::MoveDown);
+        press(&mut runtime, Action::MoveDown, 2);
     }
     advance(&mut runtime, 20);
 
@@ -773,9 +671,9 @@ fn one_delete_press_removes_the_selected_file_and_leaves_the_disk_alone() {
     let mut runtime = render(start(dir.path()));
     open_import(&mut runtime);
     drop_paths(&mut runtime, paths.clone());
-    press(&mut runtime, Action::MoveRight);
+    press(&mut runtime, Action::MoveRight, 2);
 
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::Delete, 2);
 
     let left: Vec<_> = runtime
         .state
@@ -791,8 +689,8 @@ fn one_delete_press_removes_the_selected_file_and_leaves_the_disk_alone() {
     assert!(paths[1].exists(), "the removed file stays on disk");
     assert_eq!(runtime.state.selected, 1, "the next file is selected");
 
-    press(&mut runtime, Action::MoveRight);
-    press(&mut runtime, Action::Delete);
+    press(&mut runtime, Action::MoveRight, 2);
+    press(&mut runtime, Action::Delete, 2);
     assert_eq!(runtime.state.import_items.len(), 1);
     assert_eq!(runtime.state.selected, 0, "clamped after removing the last");
     assert!(
@@ -817,14 +715,14 @@ fn escape_returns_to_the_previous_view_without_importing() {
     fs::copy(fixture("square.gif"), library_dir.join("other.gif")).unwrap();
     fs::copy(fixture("square.gif"), library_dir.join("third.gif")).unwrap();
     let mut runtime = render(start(dir.path()));
-    press(&mut runtime, Action::MoveRight);
+    press(&mut runtime, Action::MoveRight, 2);
     assert_eq!(runtime.state.selected, 1);
     open_import(&mut runtime);
     drop_paths(&mut runtime, files(dir.path(), 3));
-    press(&mut runtime, Action::MoveRight);
-    press(&mut runtime, Action::MoveRight);
+    press(&mut runtime, Action::MoveRight, 2);
+    press(&mut runtime, Action::MoveRight, 2);
 
-    press(&mut runtime, Action::Quit);
+    press(&mut runtime, Action::Quit, 2);
 
     assert_eq!(runtime.state.mode, Mode::Home, "Escape goes back home");
     assert!(
@@ -857,7 +755,7 @@ fn escape_from_an_import_opened_in_search_returns_to_search() {
     advance(&mut runtime, 2);
     open_import(&mut runtime);
 
-    press(&mut runtime, Action::Quit);
+    press(&mut runtime, Action::Quit, 2);
 
     assert_eq!(runtime.state.mode, Mode::Search, "the search view returns");
 }
@@ -880,7 +778,7 @@ fn a_rebound_quit_leaves_the_import_screen_and_escape_no_longer_does() {
     advance(&mut runtime, 2);
     assert_eq!(runtime.state.mode, Mode::Import, "Escape is no longer back");
 
-    press(&mut runtime, Action::Quit);
+    press(&mut runtime, Action::Quit, 2);
     assert_eq!(runtime.state.mode, Mode::Home, "the rebound quit goes back");
     assert!(!runtime.state.quit_requested);
 }
@@ -935,9 +833,11 @@ fn a_long_file_list_stays_inside_the_frame() {
         "the grid ends above the footer: {list:?} vs {footer:?}"
     );
     let last = queued(&runtime, 49);
+    runtime.update(|_, tx: &mut rune::Tx| tx.scroll_to_instant("import-grid", 0.0, 1.0e6));
+    advance(&mut runtime, 4);
     assert!(
         runtime.find(&grid::box_key(&last)).is_some(),
-        "all cells are built and scrollable"
+        "the grid scrolls to its last cell"
     );
 }
 

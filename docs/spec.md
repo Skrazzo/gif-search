@@ -53,7 +53,7 @@ macOS.
   - X11: `xclip` or `xsel`;
   - macOS: the built-in pasteboard (always available).
 - [x] Missing requirements show a blocking modal listing every missing tool with install hints (e.g. `pacman -S imagemagick`, `apt install imagemagick wl-clipboard`); the app cannot continue until they are present.
-- [x] The same modal component handles requirement errors, config errors, and API-key input: title, message, optional input, optional link, primary/secondary buttons, centered, blocks interaction behind it.
+- [x] The same modal component handles requirement errors, config errors, and API-key input: title, message, optional input, optional link, a primary button, optionally dismissable with Escape or an outside click, centered, blocks interaction behind it.
 
 ## Configuration
 
@@ -92,7 +92,7 @@ macOS.
 ### Keybindings
 
 - [x] All keybindings are configurable in a `[keybinds]` table; a value is a combo string or an array of combo strings.
-- [x] Supported modifiers: `ctrl`, `cmd`, `shift`, `alt`. Key names are lowercase (`enter`, `esc`, `left`, single characters such as `/`).
+- [x] Supported modifiers: `ctrl`, `cmd`, `shift`, `alt`. Key names are lowercase (`enter`, `esc`, `left`, single characters such as `/`). A combo fires only with exactly its modifiers; `cmd` combos fire only on macOS. The macOS glyphs of named keys (`↵ ⎋ ← → ↑ ↓`) are refused as single-character keys, so no two bindings render the same hint.
 - [x] Defaults (old app behaviour, with import on Ctrl+I):
 
   | Action | Default |
@@ -190,7 +190,7 @@ quit = "esc"
 ## Home screen (library)
 
 - [x] Launch shows library items, most recently used first.
-- [x] Library media is decoded only for cells in the visible window (plus one row below). Only the selected cell animates; the other visible library cells show a still first frame, scaled to the cell size. Off-screen cells are not decoded and show their title.
+- [x] Library media is decoded only for cells in the visible window (plus one row below). Only the selected cell animates; the other visible library cells show a still first frame, scaled to the cell size. Off-screen cells are not decoded. Rows further than one window from the viewport are not built at all (except the selected cell's row), so a keypress costs the same in a library of 200 or 8,000 items.
 - [x] Still frames are produced from the original file in memory, decoding only the first frame; no thumbnail files are written to the library or elsewhere.
 - [x] A library cell shows the file on disk under its name: a file replaced by a later import under the same name shows its new still, and a missing file is never read.
 - [x] On launch the grid has focus and the search box does not: the first thing the user can do is move the selection with the configured movement bindings. Typing on the grid never enters text.
@@ -213,7 +213,7 @@ quit = "esc"
 - [x] Network/server errors show `Search failed: …` in the footer.
 - [x] Only one page request is in flight at a time.
 - [x] When the bottom row of results becomes visible, the next page loads automatically if `has_next` is true.
-- [x] A new search replaces the grid; later pages append without clearing it.
+- [x] A new search replaces the grid; later pages append without clearing it. A result whose id is already shown is skipped, and a later page holding only such repeats ends pagination.
 - [x] Status shows `Searching “…”…` for page 1 and `Loading more gifs…` afterwards.
 - [x] In search mode, editing the query does not change the grid until Enter is pressed. Emptying the field immediately returns to the home screen.
 

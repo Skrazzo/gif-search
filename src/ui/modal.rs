@@ -30,9 +30,8 @@ pub enum ModalAction {
     Link(String),
     /// The primary button was pressed on a modal without an input.
     Primary,
-    /// The secondary button, or Escape/outside click when a secondary exists or the modal is
-    /// dismissable.
-    Secondary,
+    /// Escape or an outside click on a dismissable modal.
+    Dismiss,
 }
 
 /// A modal's content and shape.
@@ -43,8 +42,7 @@ pub struct Modal {
     pub link: Option<Link>,
     pub input: Option<ModalInput>,
     pub primary: String,
-    pub secondary: Option<String>,
-    /// Escape and an outside click dismiss it even without a secondary button.
+    /// Escape and an outside click dismiss it.
     pub dismissable: bool,
 }
 
@@ -56,7 +54,6 @@ impl Modal {
             link: None,
             input: None,
             primary: "OK".to_string(),
-            secondary: None,
             dismissable: false,
         }
     }
@@ -83,11 +80,6 @@ impl Modal {
         self.dismissable = true;
         self
     }
-
-    pub fn with_secondary(mut self, label: impl Into<String>) -> Self {
-        self.secondary = Some(label.into());
-        self
-    }
 }
 
 /// The app callback a modal's controls invoke.
@@ -101,7 +93,7 @@ pub struct Handlers<S: 'static> {
 }
 
 /// Renders a blocking modal over its host. The layer behind receives no pointer or key events;
-/// Escape is ignored unless a secondary action exists or the modal is dismissable.
+/// Escape is ignored unless the modal is dismissable.
 pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -> El {
     let mut card = col()
         .key("modal-card")
@@ -182,25 +174,7 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
         card = card.child(field);
     }
 
-    let mut buttons = row().key("modal-buttons").w_full().justify_end().gap(8.0);
-
-    if let Some(label) = &modal.secondary {
-        let action = handlers.action.clone();
-        buttons = buttons.child(
-            el().key("modal-secondary")
-                .role("button")
-                .label(label.clone())
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .padding(10.0)
-                .radius(RADIUS)
-                .fill(colors.background)
-                .on_press_tx(move |state: &mut S, tx: &mut Tx| {
-                    action(state, ModalAction::Secondary, tx);
-                })
-                .child(text(label.clone()).font(type_::BODY).color(colors.text)),
-        );
-    }
+    let buttons = row().key("modal-buttons").w_full().justify_end().gap(8.0);
 
     let action = handlers.action.clone();
     let primary = el()
@@ -250,10 +224,10 @@ pub fn view<S: 'static>(modal: &Modal, colors: Palette, handlers: Handlers<S>) -
         )
         .child(card);
 
-    if modal.secondary.is_some() || modal.dismissable {
+    if modal.dismissable {
         let dismiss = handlers.action.clone();
         layer.modal_tx(true, move |state: &mut S, tx: &mut Tx| {
-            dismiss(state, ModalAction::Secondary, tx);
+            dismiss(state, ModalAction::Dismiss, tx);
         })
     } else {
         layer.modal_trap()

@@ -133,8 +133,28 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
                 .color(colors.muted),
         );
     } else {
+        // Only rows near the viewport (and the selection's, so it can scroll back into view)
+        // are built; spacers hold the height of the rest. A margin of one window each way
+        // keeps a fast scroll from showing a blank strip before the next view.
+        let margin = visible_rows.len();
+        let built = visible_rows.start.saturating_sub(margin)..(visible_rows.end + margin);
+        let selected_row = state.selected / columns;
+        let row_h = media::row_height(state.grid_width);
+        let spacer = |rows: usize| el().w_full().h(rows as f32 * row_h - GUTTER);
+        let mut skipped = 0;
         for (index, item) in items.iter().enumerate() {
-            let on_screen = visible_rows.contains(&(index / columns));
+            let row_index = index / columns;
+            if !built.contains(&row_index) && row_index != selected_row {
+                if index % columns == 0 {
+                    skipped += 1;
+                }
+                continue;
+            }
+            if skipped > 0 {
+                cells = cells.child(spacer(skipped));
+                skipped = 0;
+            }
+            let on_screen = visible_rows.contains(&row_index);
             let image = state
                 .media
                 .as_ref()
@@ -168,6 +188,9 @@ pub fn view(state: &AppState, colors: Palette, empty: &str, scale: f32) -> El {
                 });
             }
             cells = cells.child(child);
+        }
+        if skipped > 0 {
+            cells = cells.child(spacer(skipped));
         }
     }
 
@@ -277,6 +300,29 @@ fn loading(item: &GifResult, colors: Palette) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exhaustive over every half-point width up to 8000: the column count is the most complete
+    /// columns of at least `MIN_SIDE` that fit, and the cells fill the row exactly.
+    #[test]
+    fn columns_are_maximal_and_cells_fill_the_row_at_every_width() {
+        for half_points in 0..=16_000u32 {
+            let width = half_points as f32 / 2.0;
+            let count = columns(width);
+            let fits =
+                |n: usize| 2.0 * INSET + n as f32 * MIN_SIDE + (n - 1) as f32 * GUTTER <= width;
+            assert!(count >= 1, "{width}");
+            assert!(!fits(count + 1), "{width}: {} columns would fit", count + 1);
+            if fits(1) {
+                assert!(fits(count), "{width}: {count} columns do not fit");
+                let filled = 2.0 * INSET + count as f32 * side(width) + (count - 1) as f32 * GUTTER;
+                assert!(
+                    (filled - width).abs() < 0.01,
+                    "{width}: the row fills {filled}"
+                );
+            }
+            assert!(image_side(width) >= 1.0, "{width}");
+        }
+    }
 
     #[test]
     fn file_sizes_read_kb_below_one_mb_and_mb_from_there_up() {

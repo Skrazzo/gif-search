@@ -1,9 +1,12 @@
 //! Library media in the grid: fit, aspect ratio, fallbacks and animation facts.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use common::{fixture, image_side, rect};
 use gif_search::app::{self, AppState, Mode, view};
 use gif_search::klipy::GifResult;
 use gif_search::library::Kind;
@@ -11,18 +14,6 @@ use gif_search::ui::grid;
 use rune::{Env, Runtime};
 
 const SCALE: f32 = 2.0;
-
-/// The side the grid draws (and decodes) a cell image at in the default window.
-fn image_side() -> f32 {
-    grid::image_side(app::WINDOW_SIZE.0)
-}
-
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join(name)
-}
 
 fn local_item(id: &str, path: PathBuf) -> GifResult {
     GifResult {
@@ -81,13 +72,6 @@ fn decode_visible(runtime: &mut Runtime<AppState>) {
     runtime.update(|_, tx| tx.instant());
     runtime.frame(1.0 / 60.0);
     drop(handles);
-}
-
-fn rect(runtime: &Runtime<AppState>, key: &str) -> [f32; 4] {
-    runtime
-        .presented(key)
-        .unwrap_or_else(|| panic!("{key} exists"))
-        .0
 }
 
 #[test]
