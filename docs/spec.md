@@ -65,7 +65,7 @@ macOS.
 - [x] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
 - [x] Manual config edits take effect on the next launch.
-- [x] Ctrl+. opens Settings over the active grid or search field, and the footer lists the shortcut. Edit the column count and library folder there, browse for a folder, or clear the folder field to use the default. Save writes both values to the config. Column count applies immediately, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
+- [x] Ctrl+, opens Settings over the active grid or search field, and the footer lists the shortcut. Edit the column count and library folder there, browse for a folder, or clear the folder field to use the default. Save writes both values to the config. Column count applies immediately, and the folder applies after restart. An invalid value keeps the form open with an error. Cancel and Escape discard the draft.
 - [x] A missing file is created with every default section filled in.
 - [x] When the file exists, missing keys are filled with their defaults and written back; existing values, unknown top-level keys, and comments are preserved (use `toml_edit`). An unknown action name in `[keybinds]` is an invalid binding.
 - [x] Malformed TOML, unreadable files, invalid hex colours, invalid keybindings, duplicate bindings, and an invalid `library_path` produce a blocking error modal naming the file and the problem; the app does not silently fall back.
@@ -184,9 +184,7 @@ quit = "esc"
 - [x] Every corner radius is 8 px: grid cells, buttons, inputs, the modal and the drop zone. The checkbox (3 px on a small box) and the progress bar (a pill) keep their own.
 - [x] Every grid in the app (home, search, import) uses this same cell and the same movement bindings.
 - [x] Selecting a cell never changes its size or moves its neighbours; resizing the window or changing the column count reflows the grid.
-- [x] The footer has a 1 px top border using the `border` colour and lists the configured
-  keybindings for the current screen (the first combo of each action), each key in brackets in the `accent` colour followed by its
-  description in `muted`, wrapping as needed.
+- [x] The footer has a 1 px top border using the `border` colour. It shows the first binding for movement, copy, search and quit or back where they apply, plus remove on the import screen and Settings. Keys appear in brackets in the `accent` colour, with descriptions in `muted`. The hints wrap as needed.
 - [x] The footer doubles as the status line: transient messages replace its content temporarily, then the hints return.
 - [x] All colours come from the config (see Configuration).
 
@@ -319,8 +317,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
   focused returns from Klipy results to the home library with the full list (query cleared), and
   on the home grid quits the app.
 - [x] After deleting, the home screen stays up rather than returning to the last search.
-- [x] All user-visible key hints come from the configured bindings. The footer shows the
-  bindings for the current screen, each key bracketed in the accent colour.
+- [x] Ctrl+? or the Shortcuts footer button opens a modal in the bottom-right corner. It lists every configured binding, including alternate keys, and the fixed Settings and Shortcuts shortcuts. Escape, Ctrl+?, Close, or clicking outside dismisses it.
 
 ## Packaging and dev tooling
 

@@ -173,7 +173,12 @@ pub const SETTINGS_SHORTCUT: Combo = Combo {
     cmd: false,
     shift: false,
     alt: false,
-    key: ComboKey::Text('.'),
+    key: ComboKey::Text(','),
+};
+
+pub const SHORTCUTS_SHORTCUT: Combo = Combo {
+    key: ComboKey::Text('?'),
+    ..SETTINGS_SHORTCUT
 };
 
 impl Combo {

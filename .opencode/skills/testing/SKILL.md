@@ -187,10 +187,9 @@ One integration test file per area, named after the area (`tests/config.rs`,
   by its bracketed rendered form `format!("[{}]", combo.render())`; that is unique per action
   because duplicate bindings are a config error. On a rebound key, assert the new bracket is
   present and the default one is absent.
-- Per-screen footer (T6): home lists move/copy/copy once/image/image once/delete/rename/import/
-  search/quit; Klipy results hide delete, rename and import and label quit "back"; import lists move, delete ("remove") and quit
-  ("back"): assert exactly six `[` in the text and each rebound combo present. The base `footer-hints` colour stays muted; bracket accent spans are not in
-  `ElementInfo`, so check them in a snapshot.
+- Check the footer for frequent actions. Use the Shortcuts panel to assert that every rebound action
+  and every alternate combo appears. The base `footer-hints` colour stays muted, and a snapshot
+  shows the accent spans.
 
 ## Library path tests (`tests/library_paths.rs`)
 
@@ -339,8 +338,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
   dragged file and confirm it still exists afterwards.
 - Frame bound test: compare `presented("import-grid")` bottom with `presented("footer")` top;
   the grid viewport uses `.grow(1.0).min_h(0.0)` so the grid (not the page) scrolls. Advance
-  ~60 frames first: `presented` samples the spring from the home layout, and the home footer
-  wraps to two lines at the default width, so an unsettled grid reads past the footer.
+  ~60 frames first so `presented` samples the settled import layout.
 
 ## Rename tests (`tests/ui_rename.rs`, library cases in `tests/manifest.rs`)
 
@@ -591,7 +589,7 @@ One integration test file per area, named after the area (`tests/config.rs`,
 - Focus for key tests: click the element (`rt.pointer_down/up` at `rt.find(key)`) then
   advance frames; `rt.presented_focus_key()` confirms. Seed `rt.on_key`/`rt.poll` before
   the first frame when testing app-level keys and upkeep.
-- The footer is a single `footer-hints` text element; status tests read it before and after
+- The footer status text lives in `footer-hints`. Read it before and after
   advancing enough frames to pass `status_until`.
 
 ## Search UI tests (`tests/ui_search.rs`)

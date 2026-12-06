@@ -1,10 +1,12 @@
 //! Footer: per-screen binding hints, or a transient status message.
 
 use rune::tok::type_;
-use rune::{Color, El, Span, col, el, text};
+use rune::{Color, El, ScrollSpec, Span, col, el, row, text};
 
-use crate::keybinds::{Action, Keybinds, SETTINGS_SHORTCUT};
+use crate::app::{close_shortcuts, on_key, open_shortcuts};
+use crate::keybinds::{Action, Combo, Keybinds, SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT};
 use crate::theme::Palette;
+use crate::ui::modal;
 
 /// The screen whose bindings the footer lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,20 +45,11 @@ pub fn hints(keybinds: &Keybinds, screen: Screen) -> String {
         Screen::Import => &[(Action::Delete, "remove"), (Action::Quit, "back")],
         Screen::Search => &[
             (Action::Copy, "copy"),
-            (Action::CopyOnce, "copy once"),
-            (Action::CopyImage, "image"),
-            (Action::CopyImageOnce, "image once"),
             (Action::FocusSearch, "search"),
             (Action::Quit, "back"),
         ],
         Screen::Home => &[
             (Action::Copy, "copy"),
-            (Action::CopyOnce, "copy once"),
-            (Action::CopyImage, "image"),
-            (Action::CopyImageOnce, "image once"),
-            (Action::Delete, "delete"),
-            (Action::Rename, "rename"),
-            (Action::Import, "import"),
             (Action::FocusSearch, "search"),
             (Action::Quit, "quit"),
         ],
@@ -107,14 +100,117 @@ pub fn view(colors: Palette, keybinds: &Keybinds, status: Option<&str>, screen: 
                 .fill(colors.border),
         )
         .child(
-            text(content)
-                .key("footer-hints")
-                .font(type_::LABEL)
-                .color(color)
-                .padding(8.0)
-                .wrap()
-                .spans(spans),
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(content)
+                        .key("footer-hints")
+                        .font(type_::LABEL)
+                        .color(color)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .padding(8.0)
+                        .wrap()
+                        .spans(spans),
+                )
+                .child(
+                    modal::button(
+                        "footer-shortcuts",
+                        &format!("[{}] shortcuts", SHORTCUTS_SHORTCUT.render()),
+                        colors,
+                        false,
+                    )
+                    .press_on_return()
+                    .on_press(open_shortcuts),
+                ),
         )
+}
+
+pub(crate) fn shortcuts(keybinds: &Keybinds, colors: Palette) -> El {
+    let shortcuts = Action::ALL.into_iter().map(|action| {
+        let label = match action {
+            Action::Quit => "quit / back".to_owned(),
+            Action::Delete => "delete / remove".to_owned(),
+            _ => action.name().replace('_', " "),
+        };
+        (label, keybinds.get(action))
+    });
+    let app_shortcuts = [
+        (
+            "settings".to_owned(),
+            std::slice::from_ref(&SETTINGS_SHORTCUT),
+        ),
+        (
+            "shortcuts".to_owned(),
+            std::slice::from_ref(&SHORTCUTS_SHORTCUT),
+        ),
+    ];
+    let mut list = col()
+        .w_full()
+        .gap(8.0)
+        .min_h(0.0)
+        .shrink()
+        .max_h(420.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    for (label, combos) in shortcuts.chain(app_shortcuts) {
+        let keys = if combos.is_empty() {
+            "Unbound".to_owned()
+        } else {
+            combos
+                .iter()
+                .map(Combo::render)
+                .collect::<Vec<_>>()
+                .join(" / ")
+        };
+        list = list.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .justify_between()
+                .child(text(label).font(type_::BODY).color(colors.text))
+                .child(
+                    text(keys)
+                        .font(type_::BODY)
+                        .color(colors.accent)
+                        .shrink()
+                        .wrap(),
+                ),
+        );
+    }
+
+    let card = modal::card("shortcuts-card", colors)
+        .max_w(440.0)
+        .min_h(0.0)
+        .shrink()
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    text("Keyboard shortcuts")
+                        .font(type_::TITLE)
+                        .color(colors.text),
+                )
+                .child(
+                    modal::button("shortcuts-close", "Close", colors, false)
+                        .autofocus()
+                        .press_on_return()
+                        .on_press_tx(close_shortcuts),
+                ),
+        )
+        .child(list);
+    modal::layer("shortcuts-layer", card, colors)
+        .role("dialog")
+        .label("Keyboard shortcuts")
+        .justify_end()
+        .items_end()
+        .padding(16.0)
+        .on_key(on_key)
+        .modal_tx(true, close_shortcuts)
 }
 
 #[cfg(test)]

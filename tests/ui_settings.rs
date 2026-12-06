@@ -6,7 +6,7 @@ use rune::{Key, KeyEvent, Mods, Runtime};
 
 fn open(runtime: &mut Runtime<AppState>) {
     runtime.key(KeyEvent {
-        key: Key::Text(".".into()),
+        key: Key::Text(",".into()),
         mods: Mods {
             ctrl: true,
             ..Mods::default()
@@ -19,7 +19,7 @@ fn open(runtime: &mut Runtime<AppState>) {
 #[test]
 fn settings_shortcut_opens_from_search_and_escape_restores_focus() {
     let mut runtime = common::render(AppState::default());
-    let shortcut = gif_search::keybinds::Combo::parse("ctrl+.").unwrap();
+    let shortcut = gif_search::keybinds::Combo::parse("ctrl+,").unwrap();
     assert!(common::footer_text(&runtime).contains(&format!("[{}] settings", shortcut.render())));
     common::click(&mut runtime, "search");
     open(&mut runtime);
@@ -94,4 +94,48 @@ fn invalid_folder_keeps_the_draft_open_and_cancel_discards_it() {
     common::click(&mut runtime, "settings-cancel");
     assert!(runtime.find("settings-card").is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn shortcuts_opens_in_the_bottom_right_and_shows_all_alternate_bindings() {
+    use gif_search::keybinds::{Action, Combo};
+    let mut state = AppState::default();
+    let combos = [
+        Combo::parse("alt+x").unwrap(),
+        Combo::parse("alt+y").unwrap(),
+    ];
+    let copy_once = combos
+        .iter()
+        .map(Combo::render)
+        .collect::<Vec<_>>()
+        .join(" / ");
+    state.config.keybinds.set(Action::CopyOnce, combos.to_vec());
+    let mut runtime = common::render(state);
+    assert!(!common::footer_text(&runtime).contains("copy once"));
+    common::click(&mut runtime, "search");
+    let keys = KeyEvent {
+        key: Key::Command('/'),
+        mods: Mods {
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        },
+    };
+    runtime.key(keys.clone());
+    common::advance(&mut runtime, 4);
+    let [x, y, width, height] = common::rect(&runtime, "shortcuts-card");
+    let (screen_width, screen_height) = gif_search::app::WINDOW_SIZE;
+    assert!((x + width - (screen_width - 16.0)).abs() < 0.5);
+    assert!((y + height - (screen_height - 16.0)).abs() < 0.5);
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|el| el.text.as_deref() == Some(copy_once.as_str()))
+    );
+
+    runtime.key(keys);
+    common::advance(&mut runtime, 4);
+    assert!(runtime.find("shortcuts-card").is_none());
+    assert_eq!(runtime.presented_focus_key().as_deref(), Some("search"));
 }

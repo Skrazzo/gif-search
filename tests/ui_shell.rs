@@ -531,7 +531,7 @@ fn the_footer_renders_the_configured_bindings() {
 }
 
 #[test]
-fn the_footer_follows_a_rebind_of_every_action() {
+fn the_shortcuts_panel_lists_every_rebound_action() {
     let mut keybinds = Keybinds::default();
     let mut expected = Vec::new();
     for (index, action) in Action::ALL.into_iter().enumerate() {
@@ -542,12 +542,13 @@ fn the_footer_follows_a_rebind_of_every_action() {
 
     let mut state = state_with(vec![item("a", "Cat")]);
     state.config.keybinds = keybinds.clone();
-    let home = runtime(state);
-    let hints = footer_text(&home);
+    let mut home = runtime(state);
+    click(&mut home, "footer-shortcuts");
+    let panel = home.elements();
     for combo in &expected {
         assert!(
-            hints.contains(&format!("[{combo}]")),
-            "{combo} follows the config: {hints:?}"
+            panel.iter().any(|el| el.text.as_ref() == Some(combo)),
+            "{combo} follows the config"
         );
     }
 
@@ -581,7 +582,7 @@ fn the_footer_follows_a_rebind_of_every_action() {
 }
 
 #[test]
-fn the_home_footer_brackets_every_binding() {
+fn the_home_footer_brackets_frequent_bindings() {
     let runtime = runtime(state_with(vec![item("a", "Cat")]));
     let hints = footer_text(&runtime);
     let keybinds = &runtime.state.config.keybinds;
@@ -592,12 +593,6 @@ fn the_home_footer_brackets_every_binding() {
         Action::MoveUp,
         Action::MoveDown,
         Action::Copy,
-        Action::CopyOnce,
-        Action::CopyImage,
-        Action::CopyImageOnce,
-        Action::Delete,
-        Action::Rename,
-        Action::Import,
         Action::FocusSearch,
         Action::Quit,
     ] {

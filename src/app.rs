@@ -13,7 +13,7 @@ use crate::cli::{self, Command};
 use crate::clipboard::{Clipboard, EmptyClipboard, SystemClipboard};
 use crate::command::{CommandRunner, SystemRunner};
 use crate::config::{self, Config};
-use crate::keybinds::{Action, SETTINGS_SHORTCUT};
+use crate::keybinds::{Action, Combo, ComboKey, SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT};
 use crate::klipy::{EmptySource, GifResult, GifSource, HttpSource, Media};
 use crate::library::{self, Entry, Kind, Library, paths};
 use crate::requirements;
@@ -109,6 +109,7 @@ pub struct AppState {
     pub source_ready: bool,
     pub modal: Option<Modal>,
     pub settings: Option<settings::Draft>,
+    pub shortcuts_return_to_search: Option<bool>,
     /// The command to run once a blocking modal is resolved.
     pub pending: Option<Command>,
     /// The query whose results are currently shown (pagination uses it).
@@ -188,6 +189,7 @@ impl Default for AppState {
             source_ready: false,
             modal: None,
             settings: None,
+            shortcuts_return_to_search: None,
             pending: None,
             search_query: String::new(),
             page: 0,
@@ -1053,7 +1055,35 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         return false;
     }
 
-    if SETTINGS_SHORTCUT.matches(event) && state.settings.is_none() {
+    if state.settings.is_some() {
+        return false;
+    }
+
+    // Native key events can report the shifted character or its base slash.
+    let shifted_question = Combo {
+        shift: true,
+        ..SHORTCUTS_SHORTCUT
+    };
+    let shifted_slash = Combo {
+        key: ComboKey::Text('/'),
+        ..shifted_question
+    };
+    if SHORTCUTS_SHORTCUT.matches(event)
+        || shifted_question.matches(event)
+        || shifted_slash.matches(event)
+    {
+        if state.shortcuts_return_to_search.is_some() {
+            close_shortcuts(state, tx);
+        } else {
+            open_shortcuts(state);
+        }
+        return true;
+    }
+    if state.shortcuts_return_to_search.is_some() {
+        return false;
+    }
+
+    if SETTINGS_SHORTCUT.matches(event) {
         let mut columns = TextEdit::new(state.config.grid_columns.to_string());
         columns.set_selection(0, columns.text.len());
         state.settings = Some(settings::Draft {
@@ -1068,10 +1098,6 @@ pub fn on_key(state: &mut AppState, event: &rune::KeyEvent, tx: &mut Tx) -> bool
         }
         return true;
     }
-    if state.settings.is_some() {
-        return false;
-    }
-
     // The import screen's grid holds the queue: `quit` cancels and returns to the previous
     // view, `delete` drops the selected file from the queue in one press (nothing on disk is
     // touched; `poll` clamps the selection), and movement moves the selection. Mid-batch,
@@ -1375,11 +1401,29 @@ fn modal_handlers() -> modal::Handlers<AppState> {
 
 pub(crate) fn close_settings(state: &mut AppState, tx: &mut Tx) {
     if let Some(draft) = state.settings.take() {
-        if draft.return_to_search {
-            tx.focus("search", false);
-        } else {
-            focus_grid(state, tx);
-        }
+        restore_overlay_focus(state, draft.return_to_search, tx);
+    }
+}
+
+pub(crate) fn open_shortcuts(state: &mut AppState) {
+    state.shortcuts_return_to_search = Some(state.query.focused);
+    if state.delete_armed.take().is_some() {
+        state.status = None;
+        state.status_until = 0.0;
+    }
+}
+
+pub(crate) fn close_shortcuts(state: &mut AppState, tx: &mut Tx) {
+    if let Some(return_to_search) = state.shortcuts_return_to_search.take() {
+        restore_overlay_focus(state, return_to_search, tx);
+    }
+}
+
+fn restore_overlay_focus(state: &AppState, return_to_search: bool, tx: &mut Tx) {
+    if return_to_search {
+        tx.focus("search", false);
+    } else {
+        focus_grid(state, tx);
     }
 }
 
@@ -1434,9 +1478,12 @@ pub fn view(state: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(modal_layer)
         }
     };
-    match &state.settings {
-        Some(draft) => screen.child(settings::view(draft, colors)),
-        None => screen,
+    if let Some(draft) = &state.settings {
+        screen.child(settings::view(draft, colors))
+    } else if state.shortcuts_return_to_search.is_some() {
+        screen.child(footer::shortcuts(&state.config.keybinds, colors))
+    } else {
+        screen
     }
 }
 
