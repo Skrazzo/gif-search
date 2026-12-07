@@ -550,3 +550,16 @@ mod ui_fuzz {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_file_urls_support_drive_and_network_paths() {
+    assert_eq!(
+        library::file_url(Path::new(r"C:\My Gifs\a #1.gif")),
+        "file:///C:/My%20Gifs/a%20%231.gif"
+    );
+    assert_eq!(
+        library::file_url(Path::new(r"\\?\UNC\server\share\two gifs.gif")),
+        "file://server/share/two%20gifs.gif"
+    );
+}

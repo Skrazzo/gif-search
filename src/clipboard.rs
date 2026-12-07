@@ -1,7 +1,7 @@
 //! Clipboard file references through the platform's tool.
 //!
 //! Linux gets a `text/uri-list` payload on stdin (`wl-copy` on Wayland, `xclip`/`xsel` on X11);
-//! macOS asks `osascript` to put a `POSIX file` on the pasteboard.
+//! macOS uses the pasteboard and Windows uses the native file-drop clipboard format.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -74,6 +74,22 @@ impl SystemClipboard {
 impl Clipboard for SystemClipboard {
     fn copy_file(&self, path: &Path) -> Result<(), ClipboardError> {
         match self.os {
+            Os::Windows => {
+                let tool = "Windows clipboard".to_owned();
+                #[cfg(windows)]
+                {
+                    arboard::Clipboard::new()
+                        .and_then(|mut clipboard| clipboard.set().file_list(&[path]))
+                        .map_err(|error| ClipboardError::Failed {
+                            tool,
+                            message: error.to_string(),
+                        })
+                }
+                #[cfg(not(windows))]
+                {
+                    Err(ClipboardError::Missing { tool })
+                }
+            }
             Os::MacOs => {
                 let path = escape_applescript(&path.to_string_lossy());
                 let script = format!("set the clipboard to (POSIX file \"{path}\")");

@@ -225,3 +225,28 @@ fn the_default_falls_back_to_local_state_when_xdg_is_unset() {
     );
     assert!(resolved.is_dir());
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_keeps_the_library_under_local_app_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().to_str().unwrap();
+    let pairs = [("LOCALAPPDATA", local), ("USERPROFILE", r"C:\unused")];
+    let env = env_var(&pairs);
+    let library = paths::resolve(None, &env).unwrap();
+    assert_eq!(library, dir.path().join(DEFAULT_NAME).join("library"));
+    assert!(library.is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_expands_a_backslash_path_under_the_user_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().to_str().unwrap();
+    let pairs = [("USERPROFILE", profile)];
+    let env = env_var(&pairs);
+    assert_eq!(
+        paths::resolve(Some(r"~\Pictures\Gifs"), &env).unwrap(),
+        dir.path().join("Pictures").join("Gifs")
+    );
+}

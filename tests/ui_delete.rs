@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use common::{advance, fixture, footer_text, press, render};
+#[cfg(unix)]
+use gif_search::app::STATUS_DELETE_FAILED;
 use gif_search::app::{
     AppState, DELETE_ARM_SECONDS, Mode, REFUSED_SECONDS, STATUS_DELETE_ARMED,
-    STATUS_DELETE_CACHED_ONLY, STATUS_DELETE_FAILED,
+    STATUS_DELETE_CACHED_ONLY,
 };
 use gif_search::keybinds::{Action, Combo};
 use gif_search::klipy::{EmptySource, GifResult};

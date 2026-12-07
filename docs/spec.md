@@ -12,16 +12,17 @@ Source of truth for the Rust rewrite. The original Python/PySide6 app in the mai
 - search Klipy and copy a GIF, or its first frame as a still image, to the clipboard;
 - import GIFs and pictures into the library.
 
-Target platforms: Linux (Wayland and X11) and macOS. Windows is a later PR.
+Target platforms are Windows, macOS and Linux (Wayland and X11).
 
 Done means every checkbox below is satisfied, `just lint` and `just test` pass, and
-`just install` produces a working `gif` command plus a desktop entry on Linux or an app bundle on
-macOS.
+`just install` produces a working `gif` command on each target platform, a desktop entry on
+Linux and an app bundle on macOS.
 
 ## Terms
 
 - **Library** — the persistent local media directory and its `manifest.json`. Default
-  `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`), overridable with
+  `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) on Linux and macOS,
+  and `%LOCALAPPDATA%\gif-search\library` on Windows, overridable with
   `library_path` in the config. Previously called the cache; the code module may still be
   named `library`.
 - **Home screen** — the grid of library items, shown at launch.
@@ -51,18 +52,18 @@ macOS.
 - [x] A clipboard tool is a hard requirement and is checked at startup, not at first copy:
   - Wayland: `wl-copy`;
   - X11: `xclip` or `xsel`;
-  - macOS: the built-in pasteboard (always available).
+  - macOS and Windows: the built-in clipboard.
 - [x] Missing requirements show a blocking modal listing every missing tool with install hints (e.g. `pacman -S imagemagick`, `apt install imagemagick wl-clipboard`); the app cannot continue until they are present.
 - [x] The same modal component handles requirement errors, config errors, and API-key input: title, message, optional input, optional link, a primary button, optionally dismissable with Escape or an outside click, centered, blocks interaction behind it.
 
 ## Configuration
 
-- [x] Config file lives at `~/.config/gif-search/config.toml`.
+- [x] Config file lives at `~/.config/gif-search/config.toml` on Linux and macOS and at `%APPDATA%\gif-search\config.toml` on Windows.
 - [x] `api_key` setting; the `KLIPY_API_KEY` environment variable takes precedence and is never written back to the file.
 - [x] `per_page` setting, default 24, clamped to 8–50 (Klipy's API minimum and maximum).
 - [x] `grid_min_side` sets the minimum thumbnail cell side in logical pixels for all grids and accepts a positive integer. When absent, startup seeds 250 logical pixels at a primary display height of 1440 logical pixels, scaled proportionally and rounded to the nearest positive integer. Display height is physical height divided by display scale. If there is no primary designation, use the first display. If no usable display height is reported, seed 198. Saved values are preserved across display changes. An older `grid_columns` setting migrates to the matching thumbnail size at the default window width.
 - [x] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected.
-- [x] `library_path` is not seeded into the file; when the key is absent the default `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) is used. This is the only setting exempt from the fill-in-missing-keys rule.
+- [x] `library_path` is not seeded into the file; when the key is absent the platform default described under [Terms](#terms) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
 - [x] `focus_search_on_startup` setting (default `false`), seeded into the file. When `true`, launch focuses the search box instead of the grid.
 - [x] `debounce_ms` setting (default `1000`), seeded into the file: how long typing must pause before a Klipy search fires. A missing key is seeded; a non-integer or non-positive value is a startup error modal like any other invalid key.
@@ -128,7 +129,7 @@ per_page = 24
 focus_search_on_startup = false
 debounce_ms = 1000
 # grid_min_side = 220    # optional override, see display-based default above
-# library_path = "~/Seafile/Pictures/gifs"   # optional; defaults to ~/.local/state/gif-search
+# library_path = "~/Seafile/Pictures/gifs"   # optional override
 
 [colors]
 background = "#1e1e2e"
@@ -249,7 +250,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [x] `copy_image_once`: same first-frame WebP pipeline, copy-once only.
 - [x] An already-cached variant copies instantly without a network request and moves to the front of the library's recency order.
 - [x] Copy-once on an already-cached item behaves like a normal copy (there is nothing left to avoid saving).
-- [ ] On Linux the clipboard receives a `text/uri-list` file reference; on macOS it receives a native file-URL pasteboard entry. Apps paste the animated file, not a still frame.
+- [ ] On Linux the clipboard receives a `text/uri-list` file reference; on macOS it receives a native file-URL pasteboard entry, and on Windows it receives a native file drop (`CF_HDROP`). Apps paste the animated file, not a still frame.
 - [x] The window closes after a successful copy.
 - [x] Status messages: `Copying GIF…`, `GIF copied`, `GIF copied · not saved`, `Creating image…`, `Image copied`, `Image copied · not saved`.
 - [x] Download, decode, encode, and clipboard failures surface a readable footer message and never crash the app.
@@ -258,7 +259,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 
 ## Library and compression
 
-- [x] Library path resolution: `library_path` from the config when set, otherwise `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`).
+- [x] Library path resolution: `library_path` from the config when set, otherwise the platform default described under [Terms](#terms).
 - [x] The library directory is created recursively on first use, along with `manifest.json`.
 - [x] Manifest lives at `manifest.json` inside the library directory, whichever path is configured; nothing is written outside that directory except copy-once temp files.
 - [x] Changing `library_path` never moves, copies, or deletes existing media; the new directory starts empty and the old directory is left untouched (it can be pointed at again later).
@@ -331,13 +332,13 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 ## Packaging and dev tooling
 
 - [x] Create the `justfile`. Bare `just` is a hidden default recipe that runs `just --list`, so entering `just` lists every command without listing the default itself.
-- [x] Recipes: `just run` (development build/run), `just install` (release build + global command + desktop entry), `just uninstall`, `just setup`, `just lint`, `just test`.
+- [x] The [justfile](../justfile) lists the build, install and development recipes.
 - [x] `just setup` installs the git hooks and any other one-time local setup.
 - [x] Git hooks are plain scripts in `.githooks/`, enabled by setting `core.hooksPath` in `just setup`. No Husky, npm, or Node dependency anywhere in the project.
 - [x] `.githooks/pre-commit` runs `just lint && just test` and blocks the commit on failure. It calls the same recipes used locally; no `--no-verify`, `|| true`, or auto-fix.
 - [x] `just lint` runs `cargo fmt --check`, `cargo clippy`, and the colour linter. Non-interactive, no auto-fix, non-zero exit on failure.
 - [x] `just test` runs `cargo test`.
-- [x] `just install` writes `~/.local/share/applications/gif.desktop` pointing at the installed `gif` binary.
+- [x] On Linux, `just install` writes `~/.local/share/applications/gif.desktop` pointing at the installed `gif` binary.
 - [x] README documents Klipy as the only provider, the API-key flow, ImageMagick and clipboard requirements, and the just commands.
 - [x] No CI pipeline for now; the pre-commit hook is the gate.
 
@@ -353,16 +354,15 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 
 ## Resolved decisions
 
-- **Clipboard:** Wayland and X11 on Linux, plus macOS; Windows comes later.
+- **Clipboard:** Native file references on Windows and macOS, and URI lists on Wayland and X11.
 - **External tools:** kitty/yazi import is removed; ImageMagick is required and checked at startup.
 - **Provider:** Klipy only; no alternatives.
-- **Library:** `library_path` in the config, defaulting to `$XDG_STATE_HOME/gif-search`; changing it never moves existing media.
+- **Library:** `library_path` in the config, with the platform default described under [Terms](#terms); changing it never moves existing media.
 - **Identity:** keep remote ids / imported filenames as cache keys; imports resolve collisions with a numeric suffix.
 - **UI framework:** Rune, pinned to a `dev` revision with the patch block documented in the `rune` skill.
 
 ## Out of scope
 
-- Windows support.
 - CI pipeline, Husky, npm, or any Node tooling.
 - Importing through kitty/yazi.
 - Alternative GIF providers.

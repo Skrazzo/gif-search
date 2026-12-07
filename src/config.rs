@@ -148,9 +148,24 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// `~/.config/gif-search/config.toml` (the spec fixes this path, not XDG_CONFIG_HOME).
+/// The per-user config file, under roaming AppData on Windows.
 pub fn default_path() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(app_data) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+        return PathBuf::from(app_data)
+            .join("gif-search")
+            .join("config.toml");
+    }
+
     let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("USERPROFILE")
+            } else {
+                None
+            }
+        })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("gif-search").join("config.toml")

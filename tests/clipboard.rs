@@ -145,12 +145,11 @@ fn an_x11_session_falls_back_to_xsel_when_xclip_is_missing() {
 
 #[test]
 fn macos_uses_osascript_with_a_posix_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = path_with_space(&dir);
+    let path = Path::new("/tmp/my gif.gif");
     let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::MacOs, Session::Wayland, runner.clone());
 
-    clipboard.copy_file(&path).unwrap();
+    clipboard.copy_file(path).unwrap();
 
     let calls = runner.calls();
     assert_eq!(calls.len(), 1);

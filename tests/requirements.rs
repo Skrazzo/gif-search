@@ -186,3 +186,13 @@ fn every_requirement_present_is_ok() {
 
     assert!(check(&environment).is_ok());
 }
+
+#[test]
+fn windows_finds_magick_exe_without_an_external_clipboard_tool() {
+    let environment = env(Os::Windows, Session::X11, &[("magick.exe", true)]);
+    assert_eq!(
+        environment.find("magick"),
+        Some(PathBuf::from("/usr/bin").join("magick.exe"))
+    );
+    assert_eq!(names(&environment), Vec::<String>::new());
+}

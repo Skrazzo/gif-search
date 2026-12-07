@@ -422,6 +422,7 @@ fn deleting_an_entry_whose_file_vanished_still_removes_it() {
     assert!(reloaded.entries.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_delete_leaves_the_library_unchanged() {
     use std::os::unix::fs::PermissionsExt;
@@ -752,6 +753,7 @@ fn an_import_cannot_take_the_id_of_another_variant_of_its_type() {
     assert_eq!(fs::read(dir.path().join("cat.gif")).unwrap(), b"cat");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_rename_never_replaces_a_target_that_appeared_on_disk() {
     let dir = tempfile::tempdir().unwrap();
@@ -806,4 +808,14 @@ fn two_library_directories_opened_in_turn_stay_separate() {
         fs::read(manifest_path(first_dir.path())).unwrap(),
         first_manifest
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_saves_media_whose_id_is_a_reserved_device_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "NUL.photo", Kind::Gif, Source::Remote, b"cat");
+    assert_eq!(entry.file, "_NUL.photo.gif");
+    assert_eq!(fs::read(dir.path().join(&entry.file)).unwrap(), b"cat");
 }

@@ -734,6 +734,7 @@ fn a_file_unfinished_at_exit_is_picked_up_by_the_next_startup() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     use std::os::unix::fs::PermissionsExt;
@@ -873,6 +874,7 @@ fn a_conversion_interrupted_before_its_rename_is_finished_by_the_next_startup() 
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_png_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     use std::os::unix::fs::PermissionsExt;

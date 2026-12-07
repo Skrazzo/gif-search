@@ -1,13 +1,13 @@
 //! Library path expansion, validation and directory creation.
 //!
 //! The path comes from `library_path` in the config or, when absent, from
-//! `$XDG_STATE_HOME/gif-search` (falling back to `$HOME/.local/state/gif-search`).
+//! the platform’s per-user state directory.
 
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-/// Directory name inside `$XDG_STATE_HOME` (or `$HOME/.local/state`).
+/// App directory name inside the per-user state directory.
 pub const DEFAULT_NAME: &str = "gif-search";
 
 /// Why a library path could not be used. Every variant names the offending value or path.
@@ -28,7 +28,10 @@ impl std::fmt::Display for LibraryPathError {
                 "library_path {value:?} must be an absolute path or start with ~ or $HOME"
             ),
             LibraryPathError::NoHome => {
-                write!(f, "cannot resolve library_path: HOME is not set")
+                write!(
+                    f,
+                    "cannot resolve library_path: the user home directory is unavailable"
+                )
             }
             LibraryPathError::NotADirectory { path, value } => write!(
                 f,
@@ -98,6 +101,18 @@ pub fn resolve(
 }
 
 fn default_path(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, LibraryPathError> {
+    if cfg!(windows) {
+        if let Some(state) = env("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+            return Ok(PathBuf::from(state).join(DEFAULT_NAME).join("library"));
+        }
+        if let Some(profile) = env("USERPROFILE").filter(|value| !value.is_empty()) {
+            return Ok(PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join(DEFAULT_NAME)
+                .join("library"));
+        }
+    }
     if let Some(state) = env("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(state).join(DEFAULT_NAME));
     }
@@ -111,23 +126,30 @@ fn default_path(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Library
 }
 
 fn expand(value: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, LibraryPathError> {
-    let home = || {
-        env("HOME")
-            .filter(|home| !home.is_empty())
-            .ok_or(LibraryPathError::NoHome)
-    };
-
-    if value == "~" {
-        return Ok(PathBuf::from(home()?));
-    }
-    if let Some(rest) = value.strip_prefix("~/") {
-        return Ok(PathBuf::from(home()?).join(rest));
-    }
-    if value == "$HOME" {
-        return Ok(PathBuf::from(home()?));
-    }
-    if let Some(rest) = value.strip_prefix("$HOME/") {
-        return Ok(PathBuf::from(home()?).join(rest));
+    for prefix in ["~", "$HOME"] {
+        let Some(rest) = value.strip_prefix(prefix) else {
+            continue;
+        };
+        let relative = if rest.is_empty() {
+            Some(rest)
+        } else if cfg!(windows) {
+            rest.strip_prefix(['/', '\\'])
+        } else {
+            rest.strip_prefix('/')
+        };
+        if let Some(relative) = relative {
+            let home = env("HOME")
+                .filter(|home| !home.is_empty())
+                .or_else(|| {
+                    if cfg!(windows) {
+                        env("USERPROFILE").filter(|home| !home.is_empty())
+                    } else {
+                        None
+                    }
+                })
+                .ok_or(LibraryPathError::NoHome)?;
+            return Ok(PathBuf::from(home).join(relative));
+        }
     }
     Ok(PathBuf::from(value))
 }
@@ -172,11 +194,12 @@ mod tests {
             parts in prop::collection::vec(prop_oneof!["[a-c]{1,2}", Just(".".into()), Just("..".into())], 0..8),
             extra in "[a-c]{1,2}",
         ) {
-            let path: PathBuf = std::iter::once("/".to_string()).chain(parts).collect();
+            let root = if cfg!(windows) { "C:/" } else { "/" };
+            let path: PathBuf = std::iter::once(root.to_string()).chain(parts).collect();
             let normal = normalize(path.clone());
             prop_assert!(normal.is_absolute());
             prop_assert!(
-                normal.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_))),
+                normal.components().all(|c| matches!(c, Component::Prefix(_) | Component::RootDir | Component::Normal(_))),
                 "{normal:?}"
             );
             prop_assert_eq!(normalize(normal.clone()), normal.clone());

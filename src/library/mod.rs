@@ -778,25 +778,49 @@ pub fn safe_stem(id: &str) -> String {
     if id.is_empty() {
         return "media".to_string();
     }
-    if Path::new(id).file_name().and_then(|name| name.to_str()) == Some(id) {
-        return id.to_string();
-    }
-
-    let safe: String = id
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if safe.trim_matches('_').is_empty() {
-        "media".to_string()
+    #[cfg(windows)]
+    let id = id.trim_end_matches([' ', '.']);
+    let mut safe = if !id.is_empty()
+        && Path::new(id).file_name().and_then(|name| name.to_str()) == Some(id)
+        && (!cfg!(windows) || !id.chars().any(|c| c < ' ' || "<>:\"/\\|?*".contains(c)))
+    {
+        id.to_owned()
     } else {
-        safe
+        let safe: String = id
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if safe.trim_matches('_').is_empty() {
+            "media".to_owned()
+        } else {
+            safe
+        }
+    };
+    if cfg!(windows) {
+        // Device names are reserved even with a file extension.
+        let device = safe
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        if matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (device.starts_with("COM") || device.starts_with("LPT"))
+                && matches!(
+                    &device[3..],
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+        {
+            safe.insert(0, '_');
+        }
     }
+    safe
 }
 
 /// Media formats identified from magic bytes alone (no `magick`).
@@ -870,6 +894,22 @@ const URL_SET: &AsciiSet = &CONTROLS
 /// An absolute path as a percent-encoded `file://` URL.
 pub fn file_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    if matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(_))
+    ) {
+        let raw = raw.replace('\\', "/");
+        if let Some(unc) = raw.strip_prefix("//?/UNC/").or_else(|| {
+            (!raw.starts_with("//?/"))
+                .then(|| raw.strip_prefix("//"))
+                .flatten()
+        }) {
+            return format!("file://{}", utf8_percent_encode(unc, URL_SET));
+        }
+        let drive = raw.strip_prefix("//?/").unwrap_or(&raw);
+        return format!("file:///{}", utf8_percent_encode(drive, URL_SET));
+    }
     format!("file://{}", utf8_percent_encode(&raw, URL_SET))
 }
 
@@ -933,7 +973,7 @@ mod tests {
         /// Every temp name this app writes ([`temp_path`], which `write_atomic` and the manifest
         /// use too) is stale exactly when another process wrote it.
         #[test]
-        fn temp_names_are_stale_only_for_another_process(label in "[^/\\p{C}]{0,12}") {
+        fn temp_names_are_stale_only_for_another_process(label in "[^/\\\\\\p{C}]{0,12}") {
             let me = std::process::id();
             let path = temp_path(Path::new("/library"), &label);
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
