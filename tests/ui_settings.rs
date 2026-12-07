@@ -310,3 +310,11 @@ fn shortcuts_fits_above_the_footer_and_scrolls_in_a_short_window() {
     let last = last_row(&runtime);
     assert_eq!(last.visible[3], last.rect[3]);
 }
+
+#[test]
+fn unchecked_settings_checkbox_has_a_visible_outline() {
+    let mut runtime = common::render(AppState::default());
+    open(&mut runtime);
+    let node = common::element(&runtime, "settings-focus-startup-box");
+    assert_eq!(node.border_color, Some(runtime.state.config.colors.muted));
+}

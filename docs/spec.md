@@ -292,10 +292,10 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 
 - [x] `import` (default Ctrl+I) replaces the grid with an import screen; it does not launch an external terminal file manager.
 - [x] The screen has a drop zone for files dragged from a file manager; it accepts GIF, WebP,
-  PNG, and JPEG. Import is drag-and-drop only.
+  PNG, and JPEG. Browse opens the native file chooser for the same formats and queues the selected files.
 - [x] Dropped files show in the shared grid under the controls, each with its preview, file name and size.
 - [x] The grid has focus: the movement bindings move the selection, and `delete` removes the selected file from the pending list with a single press. Nothing on disk is touched.
-- [x] Controls sit in one row under the drop zone, in this order: the "Import" button, the "Compress GIFs" checkbox, then the progress bar filling the remaining width.
+- [x] Controls sit in one row under the drop zone, in this order: the "Import" button, the "Browse…" button, the "Compress GIFs" checkbox, then the progress bar filling the remaining width.
 - [x] The "Import" button is filled with the `accent` colour and starts the import.
 - [x] The "Compress GIFs" checkbox is checked by default and shows a check mark inside the box when checked; it applies to GIFs, and files at or under 500 KiB are not re-compressed.
 - [x] The progress bar is shown only while files are being imported and shows per-file progress; without compression it completes almost instantly.

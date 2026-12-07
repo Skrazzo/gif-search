@@ -1,11 +1,11 @@
 use std::path::Path;
 
 use rune::tok::type_;
-use rune::{Cursor, El, FileDialogOptions, Shape, TextEdit, Tx, canvas_with, col, el, row, text};
+use rune::{El, FileDialogOptions, TextEdit, Tx, col, row, text};
 
 use crate::app::AppState;
 use crate::theme::Palette;
-use crate::ui::import::{CHECK_STROKE, CHECKBOX_SIDE, check_points};
+use crate::ui::import::checkbox;
 use crate::ui::modal;
 
 pub struct Draft {
@@ -47,42 +47,17 @@ pub(crate) fn view(draft: &Draft, colors: Palette) -> El {
     .on_edit(|state: &mut AppState| &mut state.settings.as_mut().unwrap().debounce_ms)
     .on_submit(crate::app::save_settings);
 
-    let mut focus_box = el()
-        .key("settings-focus-box")
-        .size(CHECKBOX_SIDE, CHECKBOX_SIDE)
-        .radius(3.0)
-        .border(1.0, colors.border);
-    focus_box = if draft.focus_search_on_startup {
-        focus_box.fill(colors.accent).child(
-            canvas_with(move |size: [f32; 2], _scale: f32| {
-                Shape::new().stroke(check_points(size), CHECK_STROKE, colors.background)
-            })
-            .key("settings-focus-check")
-            .size(CHECKBOX_SIDE, CHECKBOX_SIDE),
-        )
-    } else {
-        focus_box.fill(colors.surface)
-    };
-    let focus = row()
-        .key("settings-focus-startup")
-        .role("checkbox")
-        .label("Focus search on startup")
-        .checked(draft.focus_search_on_startup)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .gap(8.0)
-        .center_y()
-        .on_press(|state: &mut AppState| {
-            if let Some(draft) = state.settings.as_mut() {
-                draft.focus_search_on_startup = !draft.focus_search_on_startup;
-            }
-        })
-        .child(focus_box)
-        .child(
-            text("Focus search on startup")
-                .font(type_::BODY)
-                .color(colors.text),
-        );
+    let focus = checkbox(
+        "settings-focus-startup",
+        "Focus search on startup",
+        draft.focus_search_on_startup,
+        colors,
+    )
+    .on_press(|state: &mut AppState| {
+        if let Some(draft) = state.settings.as_mut() {
+            draft.focus_search_on_startup = !draft.focus_search_on_startup;
+        }
+    });
 
     let mut card = modal::card("settings-card", "settings-title", "Settings", colors)
         .child(
