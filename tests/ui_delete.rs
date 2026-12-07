@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use common::{advance, fixture, footer_text, press, render};
-#[cfg(unix)]
 use gif_search::app::STATUS_DELETE_FAILED;
 use gif_search::app::{
     AppState, DELETE_ARM_SECONDS, Mode, REFUSED_SECONDS, STATUS_DELETE_ARMED,
@@ -266,19 +265,18 @@ fn deleting_keeps_the_same_index_when_clamped() {
 #[cfg(unix)]
 #[test]
 fn a_failed_delete_keeps_the_item_and_reports_the_error() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let library_dir = variants(dir.path());
     let mut runtime = render(start(dir.path()));
     let item = runtime.state.visible_items()[runtime.state.selected].clone();
+    let file_path = item.file.clone().expect("library item has a file");
+
+    // Replacing the media file with a directory makes `remove_file` fail while the
+    // manifest save succeeds, so the footer names the item's file again.
+    fs::remove_file(&file_path).unwrap();
+    fs::create_dir(&file_path).unwrap();
     let files_before = library_files(&runtime);
     let manifest_before = fs::read(library_dir.join(MANIFEST_NAME)).unwrap();
-
-    // A write-protected library directory makes removing the media file fail.
-    let mut perms = fs::metadata(&library_dir).unwrap().permissions();
-    perms.set_mode(0o555);
-    fs::set_permissions(&library_dir, perms).unwrap();
 
     press(&mut runtime, Action::Delete, 2);
     press(&mut runtime, Action::Delete, 2);
@@ -303,9 +301,69 @@ fn a_failed_delete_keeps_the_item_and_reports_the_error() {
     let files_after = library_files(&runtime);
     let manifest_after = fs::read(library_dir.join(MANIFEST_NAME)).unwrap();
 
-    let mut perms = fs::metadata(&library_dir).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&library_dir, perms).unwrap();
+    let status = status.expect("a failed delete is reported in the footer");
+    assert!(
+        status.starts_with(STATUS_DELETE_FAILED),
+        "the message names the failure: {status:?}"
+    );
+    assert!(
+        status.contains(&item.id),
+        "the message names the item's file: {status:?}"
+    );
+    assert!(still_listed, "the item stays in the grid");
+    assert!(still_in_library, "the library still holds the entry");
+    assert!(
+        runtime.state.delete_armed.is_none(),
+        "the next press arms again instead of retrying"
+    );
+    assert_eq!(files_after, files_before, "no media file was removed");
+    assert_eq!(manifest_after, manifest_before, "the manifest is unchanged");
+    assert!(file_path.is_dir(), "the blocking directory was not removed");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_failed_delete_keeps_the_item_and_reports_the_error() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let library_dir = variants(dir.path());
+    let mut runtime = render(start(dir.path()));
+    let item = runtime.state.visible_items()[runtime.state.selected].clone();
+    let files_before = library_files(&runtime);
+    let manifest_before = fs::read(library_dir.join(MANIFEST_NAME)).unwrap();
+    let file_path = item.file.clone().expect("library item has a file");
+
+    // An exclusive open makes removal fail on Windows; hold it for both presses.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file_path)
+        .unwrap();
+
+    press(&mut runtime, Action::Delete, 2);
+    press(&mut runtime, Action::Delete, 2);
+    for _ in 0..60 {
+        runtime.frame(1.0 / 60.0);
+    }
+
+    let status = runtime.state.status.clone();
+    let still_listed = runtime
+        .state
+        .visible_items()
+        .iter()
+        .any(|visible| visible.id == item.id && visible.kind == item.kind);
+    let still_in_library = runtime
+        .state
+        .library
+        .as_ref()
+        .unwrap()
+        .find(&item.id, item.kind.expect("library item kind"))
+        .is_some();
+    let files_after = library_files(&runtime);
+    let manifest_after = fs::read(library_dir.join(MANIFEST_NAME)).unwrap();
+
+    drop(_held);
 
     let status = status.expect("a failed delete is reported in the footer");
     assert!(

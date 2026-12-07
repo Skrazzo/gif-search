@@ -178,6 +178,7 @@ quit = "esc"
 - [x] Use the response's `has_next` boolean for pagination; do not infer it from result count.
 - [x] Skip incomplete items, and items with a wrongly typed field, instead of failing the whole page.
 - [x] An empty first page shows `No results.`; an empty later page stops pagination and restores the footer hints.
+- [x] Search and thumbnail requests time out after 15 seconds: a stalled server reports `Klipy timed out` and the request slot drains like any other error, instead of blocking later searches forever.
 - [x] The API key never appears in logs or error messages.
 
 ## Window, layout, and theme
@@ -226,7 +227,7 @@ quit = "esc"
 - [x] If the search fails, focus still moves to the grid; the footer shows `Search failed: …` while the query stays in the box for editing and the grid keeps the library hits.
 - [x] Stale responses from an earlier query are discarded (generation counter).
 - [x] Network/server errors show `Search failed: …` in the footer.
-- [x] Only one page request is in flight at a time.
+- [x] Only one page request is in flight at a time. Page requests and thumbnail downloads run off the UI thread, so the window can process input while waiting for Klipy.
 - [x] When the bottom row of results becomes visible, the next page loads automatically if `has_next` is true.
 - [x] A new search shows the filtered library hits first and replaces the remote results; later pages append remote results without clearing the list. A result whose id is already shown is skipped, and a later page holding only such repeats ends pagination.
 - [x] Status shows `Searching “…”…` for page 1 and `Loading more gifs…` afterwards.
@@ -304,7 +305,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [x] Name collisions get a `-1`, `-2`, … suffix; nothing is overwritten.
 - [ ] Undecodable or unsupported files are skipped and counted; the screen reports how many were skipped.
 - [x] The back button or the `quit` binding returns to the previous view without importing.
-- [x] When the import finishes, the app returns to the home screen with the new items first.
+- [x] When the import finishes, the app returns to the home screen with the new items first, clearing any parked search state (query, pending request and generation) so a late search page cannot land on the home grid.
 
 ## Delete
 
@@ -313,6 +314,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [x] Any other key, or the timeout, cancels the pending delete.
 - [x] On a search result, deletion is refused with `Can only delete cached items` for 1.5 seconds.
 - [x] Deleting affects only the selected media variant, not the other GIF/WebP entry.
+- [x] If deletion fails, the item, its file, and the manifest are left unchanged. If restoring the manifest after a failed removal itself fails, the bytes stay on disk and the next startup scan re-adopts the file; nothing is silently lost.
 
 ## Rename
 

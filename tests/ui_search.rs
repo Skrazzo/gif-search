@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::{Mutex, mpsc};
 
 use common::{footer_text, key_event};
 use gif_search::app::{self, AppState, Mode, view};
@@ -1167,5 +1169,402 @@ fn repeated_bottom_row_visibility_while_page_two_is_pending_requests_it_once() {
             ("cats".to_string(), 1, DEFAULT_PER_PAGE),
             ("cats".to_string(), 2, DEFAULT_PER_PAGE)
         ]
+    );
+}
+
+/// A background-capable fake: thread-safe calls, canned pages, and an optional
+/// gate that parks the next worker so staleness is deterministic.
+#[derive(Clone)]
+struct BackgroundFake {
+    inner: Arc<BackgroundInner>,
+}
+
+struct BackgroundInner {
+    calls: Mutex<Vec<(String, u32, u32)>>,
+    responses: Mutex<VecDeque<Result<Page, KlipyError>>>,
+    gate: Mutex<Option<mpsc::Receiver<()>>>,
+    downloads: Mutex<Vec<String>>,
+}
+
+impl BackgroundFake {
+    fn new(responses: Vec<Result<Page, KlipyError>>) -> Self {
+        Self {
+            inner: Arc::new(BackgroundInner {
+                calls: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses.into()),
+                gate: Mutex::new(None),
+                downloads: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// Parks the next worker until the sender is dropped.
+    fn park(&self, gate: mpsc::Receiver<()>) {
+        *self.inner.gate.lock().unwrap() = Some(gate);
+    }
+
+    fn calls(&self) -> Vec<(String, u32, u32)> {
+        self.inner.calls.lock().unwrap().clone()
+    }
+
+    fn download_calls(&self) -> Vec<String> {
+        self.inner.downloads.lock().unwrap().clone()
+    }
+}
+
+impl GifSource for BackgroundFake {
+    fn background(&self) -> Option<Box<dyn GifSource + Send>> {
+        Some(Box::new(self.clone()))
+    }
+
+    fn search(&self, query: &str, page: u32, per_page: u32) -> Result<Page, KlipyError> {
+        self.inner
+            .calls
+            .lock()
+            .unwrap()
+            .push((query.to_string(), page, per_page));
+        if let Some(gate) = self.inner.gate.lock().unwrap().take() {
+            let _ = gate.recv();
+        }
+        self.inner
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(Page::default()))
+    }
+
+    fn download(&self, url: &str) -> Result<Vec<u8>, KlipyError> {
+        self.inner.downloads.lock().unwrap().push(url.to_string());
+        Ok(vec![1, 2, 3])
+    }
+}
+
+fn runtime_with_background(source: BackgroundFake, query: &str) -> Runtime<AppState> {
+    let source_trait: Rc<dyn GifSource> = Rc::new(source);
+    let mut state = AppState {
+        query: TextEdit::new(query),
+        source: source_trait,
+        ..AppState::default()
+    };
+    state.config.debounce_ms = 0;
+    app::setup(&mut state, Arc::new(|| {}));
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 2.0));
+    runtime.on_key = Some(app::on_key);
+    runtime.poll = Some(app::poll);
+    runtime.update(|state, _| {
+        state.initial_focus = false;
+        state.query.focused = true;
+    });
+    frame(&mut runtime);
+    runtime
+}
+
+#[test]
+fn a_page_that_lands_after_leaving_search_is_discarded() {
+    let (_gate_tx, gate_rx) = mpsc::channel::<()>();
+    let fake = BackgroundFake::new(vec![Ok(page(&["late"], false))]);
+    fake.park(gate_rx);
+    let mut runtime = runtime_with_background(fake.clone(), "cats");
+
+    // The request fired and the worker parked behind the gate.
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if fake.calls().len() >= 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(fake.calls().len(), 1, "the worker started");
+
+    // Emptying the query returns home; the in-flight page is now stale.
+    runtime.update(|state, _| state.query.text.clear());
+    frame(&mut runtime);
+    assert_eq!(runtime.state.mode, Mode::Home);
+
+    // Release the worker: its page must not come back.
+    drop(_gate_tx);
+    for _ in 0..120 {
+        frame(&mut runtime);
+    }
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(
+        runtime.state.items.is_empty(),
+        "the late page was discarded"
+    );
+    assert!(runtime.state.status.is_none(), "no stale status");
+}
+
+#[test]
+fn a_repeated_bottom_row_signal_while_page_two_is_in_flight_requests_it_once() {
+    let fake = BackgroundFake::new(vec![Ok(page(&["a"], true)), Ok(page(&["b"], false))]);
+    let mut runtime = runtime_with_background(fake.clone(), "cats");
+
+    // Land page 1.
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if runtime.state.page == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(runtime.state.page, 1);
+    assert_eq!(fake.calls().len(), 1);
+
+    // Park page 2's worker so the job stays in flight.
+    let (_gate_tx, gate_rx) = mpsc::channel::<()>();
+    fake.park(gate_rx);
+    runtime.update(|state, _| state.request_next_page());
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if fake.calls().len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(fake.calls().len(), 2, "page 2 is in flight");
+
+    // A repeated bottom-row signal must not queue a duplicate.
+    runtime.update(|state, _| state.request_next_page());
+    assert!(
+        runtime.state.request.is_none(),
+        "no duplicate queued while in flight"
+    );
+
+    drop(_gate_tx);
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if fake.calls().len() >= 2 && runtime.state.search_job.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        fake.calls(),
+        [
+            ("cats".to_string(), 1, DEFAULT_PER_PAGE),
+            ("cats".to_string(), 2, DEFAULT_PER_PAGE)
+        ]
+    );
+    for _ in 0..10 {
+        frame(&mut runtime);
+    }
+    assert_eq!(fake.calls().len(), 2, "no duplicate page 2 ran");
+}
+
+#[test]
+fn a_landed_thumbnail_is_downloaded_once() {
+    let url = "https://example.test/thumb-sm.gif";
+    let mut gif = item("a");
+    gif.thumb.url = url.to_string();
+    let fake = BackgroundFake::new(vec![Ok(Page {
+        items: vec![gif],
+        has_next: false,
+    })]);
+    let mut runtime = runtime_with_background(fake.clone(), "cats");
+
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if runtime.state.page == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(runtime.state.page, 1);
+
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if !fake.download_calls().is_empty() {
+            for _ in 0..30 {
+                frame(&mut runtime);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        fake.download_calls(),
+        [url.to_string()],
+        "the visible thumbnail is fetched exactly once"
+    );
+}
+
+#[test]
+fn finishing_an_import_discards_a_parked_search_page() {
+    let (_gate_tx, gate_rx) = mpsc::channel::<()>();
+    let fake = BackgroundFake::new(vec![Ok(page(&["remote"], false))]);
+    fake.park(gate_rx);
+    let mut runtime = runtime_with_background(fake.clone(), "cats");
+
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if fake.calls().len() >= 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(fake.calls().len(), 1, "the search worker started");
+    assert_eq!(runtime.state.mode, Mode::Search);
+
+    runtime.update(|state, _| state.open_import());
+    assert_eq!(runtime.state.mode, Mode::Import);
+    runtime.update(|state, _| {
+        state.import_running = true;
+        state.import_progress = Some((1, 1));
+    });
+    frame(&mut runtime);
+    assert_eq!(runtime.state.mode, Mode::Home);
+
+    drop(_gate_tx);
+    for _ in 0..240 {
+        frame(&mut runtime);
+        if runtime.state.search_job.is_none() && fake.calls().len() >= 1 {
+            for _ in 0..10 {
+                frame(&mut runtime);
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    assert_eq!(runtime.state.mode, Mode::Home);
+    assert!(
+        runtime.state.query.text.is_empty(),
+        "Home is not filtered by the old query"
+    );
+    assert!(
+        runtime.state.items.is_empty(),
+        "the parked search page was discarded"
+    );
+    assert!(runtime.state.status.is_some(), "the import status survives");
+}
+
+#[test]
+fn search_and_thumbnail_io_run_off_the_ui_thread() {
+    use std::sync::mpsc::{self, Sender};
+    use std::thread::{self, ThreadId};
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone)]
+    struct RecordingSource(Sender<(&'static str, ThreadId)>);
+    impl GifSource for RecordingSource {
+        fn background(&self) -> Option<Box<dyn GifSource + Send>> {
+            Some(Box::new(self.clone()))
+        }
+
+        fn search(&self, _: &str, _: u32, _: u32) -> Result<Page, KlipyError> {
+            self.0.send(("search", thread::current().id())).unwrap();
+            let mut gif = item("remote");
+            gif.thumb.url = "https://example.invalid/thumb.gif".into();
+            Ok(Page {
+                items: vec![gif],
+                has_next: false,
+            })
+        }
+
+        fn download(&self, _: &str) -> Result<Vec<u8>, KlipyError> {
+            self.0.send(("thumbnail", thread::current().id())).unwrap();
+            Err(KlipyError::message("fixture download failed"))
+        }
+    }
+
+    let ui_thread = thread::current().id();
+    let (sender, receiver) = mpsc::channel();
+    let mut state = AppState {
+        source: Rc::new(RecordingSource(sender)),
+        query: TextEdit::new("remote"),
+        ..AppState::default()
+    };
+    state.config.debounce_ms = 0;
+    app::setup(&mut state, std::sync::Arc::new(|| {}));
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 1.0));
+    runtime.poll = Some(app::poll);
+    runtime.update(|state, _| {
+        state.initial_focus = false;
+        state.query.focused = true;
+    });
+    frame(&mut runtime);
+    assert_eq!(
+        runtime.state.mode,
+        Mode::Search,
+        "the configured wait is bypassed"
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    for expected in ["search", "thumbnail"] {
+        let (operation, worker) = loop {
+            frame(&mut runtime);
+            if let Ok(event) = receiver.try_recv() {
+                break event;
+            }
+            assert!(Instant::now() < deadline, "{expected} did not run");
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(operation, expected);
+        assert_ne!(worker, ui_thread, "{operation} blocked the UI thread");
+    }
+}
+
+/// A background transport whose worker panics instead of answering.
+#[derive(Clone)]
+struct PanickingSource;
+
+impl GifSource for PanickingSource {
+    fn background(&self) -> Option<Box<dyn GifSource + Send>> {
+        Some(Box::new(self.clone()))
+    }
+
+    fn search(&self, _: &str, _: u32, _: u32) -> Result<Page, KlipyError> {
+        panic!("boom");
+    }
+
+    fn download(&self, _: &str) -> Result<Vec<u8>, KlipyError> {
+        Err(KlipyError::message("no downloads in this test"))
+    }
+}
+
+#[test]
+fn a_panicking_search_worker_still_wakes_the_ui() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let waker_wakes = wakes.clone();
+    let mut state = AppState {
+        source: Rc::new(PanickingSource),
+        query: TextEdit::new("remote"),
+        ..AppState::default()
+    };
+    state.config.debounce_ms = 0;
+    app::setup(
+        &mut state,
+        Arc::new(move || {
+            waker_wakes.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    let mut runtime = Runtime::new(state, view, app::WINDOW_SIZE, Env::new(true, 1.0));
+    runtime.poll = Some(app::poll);
+    runtime.update(|state, _| {
+        state.initial_focus = false;
+        state.query.focused = true;
+    });
+    frame(&mut runtime);
+
+    // The worker panicked; poll must still drain the dead slot and report it.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        frame(&mut runtime);
+        if runtime.state.search_job.is_none()
+            && runtime.state.status.as_deref() == Some("Search failed: network worker stopped")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "a dead worker never drained");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        wakes.load(Ordering::SeqCst) >= 1,
+        "the panic still woke the UI"
     );
 }

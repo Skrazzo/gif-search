@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use gif_search::library::manifest::{Kind, MANIFEST_NAME, Manifest, Source};
-use gif_search::library::{Entry, Library, RenameError, safe_stem, write_atomic};
+use gif_search::library::{Entry, Library, LibraryError, RenameError, safe_stem, write_atomic};
 
 fn manifest_path(dir: &Path) -> std::path::PathBuf {
     dir.join(MANIFEST_NAME)
@@ -425,8 +425,6 @@ fn deleting_an_entry_whose_file_vanished_still_removes_it() {
 #[cfg(unix)]
 #[test]
 fn a_failed_delete_leaves_the_library_unchanged() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
     let entry = library
@@ -443,16 +441,87 @@ fn a_failed_delete_leaves_the_library_unchanged() {
         )
         .unwrap();
 
-    // A write-protected library directory makes removing the media file fail.
-    let mut perms = fs::metadata(dir.path()).unwrap().permissions();
-    perms.set_mode(0o555);
-    fs::set_permissions(dir.path(), perms.clone()).unwrap();
+    // Replacing the media file with a directory makes `remove_file` fail while the
+    // manifest save succeeds, covering the removal-failure rollback.
+    let media = dir.path().join("kept.gif");
+    fs::remove_file(&media).unwrap();
+    fs::create_dir(&media).unwrap();
+    let manifest_before = fs::read(manifest_path(dir.path())).unwrap();
     let result = library.delete("kept", Kind::Gif);
-    perms.set_mode(0o755);
-    fs::set_permissions(dir.path(), perms).unwrap();
+    assert!(media.is_dir(), "the directory was not removed");
+
+    assert!(result.is_err(), "the removal failure is reported");
+    assert!(
+        matches!(result, Err(LibraryError::Io { .. })),
+        "the save succeeded so the removal is what failed"
+    );
+    assert_eq!(library.entries(), [entry], "memory keeps the entry");
+    assert!(media.is_dir(), "the blocking directory is still there");
+    assert_eq!(
+        fs::read(manifest_path(dir.path())).unwrap(),
+        manifest_before,
+        "the manifest is unchanged"
+    );
+    assert!(media_files(dir.path()).is_empty(), "no media file remains");
+}
+
+#[test]
+fn a_delete_whose_manifest_cannot_be_saved_keeps_the_media_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "kept", Kind::Gif, Source::Remote, b"gif");
+    let manifest = manifest_path(dir.path());
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir(&manifest).unwrap();
+
+    let error = library.delete("kept", Kind::Gif).unwrap_err();
+
+    assert!(
+        matches!(error, LibraryError::Manifest(_)),
+        "the save failure is reported: {error:?}"
+    );
+    assert_eq!(
+        fs::read(dir.path().join(&entry.file)).unwrap(),
+        b"gif",
+        "the media bytes survive"
+    );
+    assert!(manifest.is_dir(), "no partial manifest written");
+    assert_eq!(library.entries(), [entry], "memory keeps the entry");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_failed_delete_leaves_the_library_unchanged() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "kept", Kind::Gif, Source::Remote, b"gif");
+    let file_path = dir.path().join(&entry.file);
+
+    // An exclusive open without FILE_SHARE_DELETE makes removal fail on Windows.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file_path)
+        .unwrap();
+    let manifest_before = fs::read(manifest_path(dir.path())).unwrap();
+    let result = library.delete("kept", Kind::Gif);
+    drop(_held);
 
     assert!(result.is_err(), "the removal failure is reported");
     assert_eq!(library.entries(), [entry], "memory keeps the entry");
+    assert_eq!(fs::read(&file_path).unwrap(), b"gif");
+    assert_eq!(
+        fs::read(manifest_path(dir.path())).unwrap(),
+        manifest_before,
+        "the manifest is unchanged"
+    );
+    assert_eq!(
+        media_files(dir.path()),
+        [("kept.gif".to_string(), b"gif".to_vec())],
+        "nothing was removed"
+    );
 }
 
 #[test]

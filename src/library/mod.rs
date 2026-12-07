@@ -633,22 +633,29 @@ impl Library {
 
     /// Removes one variant and its file. The other variant of the same id survives.
     ///
-    /// The file goes first, then the manifest is saved, and only then is memory updated, so a
-    /// failure leaves the in-memory library unchanged. A file that is already missing counts as
+    /// The reduced manifest is saved first, then the file is removed; if the removal
+    /// fails the previous manifest is restored, so a failure leaves the entry, the
+    /// file, and the manifest unchanged. A file that is already missing counts as
     /// deleted.
     pub fn delete(&mut self, id: &str, kind: Kind) -> Result<bool, LibraryError> {
         let Some(entry) = self.manifest.find(id, kind).cloned() else {
             return Ok(false);
         };
         let path = self.dir.join(&entry.file);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(LibraryError::Io { path, source }),
-        }
         let mut next = self.manifest.clone();
         next.remove(id, kind);
         next.save(&self.manifest_path())?;
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                // The bytes are still on disk; put the entry back so the next
+                // startup does not treat them as an orphan. If the restore itself
+                // fails, bytes are still safe and the scan will re-adopt the file.
+                let _ = self.manifest.save(&self.manifest_path());
+                return Err(LibraryError::Io { path, source });
+            }
+        }
         self.manifest = next;
         Ok(true)
     }
