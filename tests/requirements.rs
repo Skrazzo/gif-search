@@ -186,3 +186,28 @@ fn every_requirement_present_is_ok() {
 
     assert!(check(&environment).is_ok());
 }
+
+#[test]
+fn windows_finds_magick_exe_without_an_external_clipboard_tool() {
+    let environment = env(Os::Windows, Session::X11, &[("magick.exe", true)]);
+    assert_eq!(
+        environment.find("magick"),
+        Some(PathBuf::from("/usr/bin").join("magick.exe"))
+    );
+    assert_eq!(names(&environment), Vec::<String>::new());
+}
+
+#[test]
+fn windows_treats_a_backslash_path_as_direct() {
+    let environment = Env {
+        os: Os::Windows,
+        session: Session::X11,
+        path: vec![PathBuf::from("/usr/bin")],
+        is_executable: Box::new(|path| path == Path::new("sub\\magick.exe")),
+    };
+
+    assert_eq!(
+        environment.find("sub\\magick"),
+        Some(PathBuf::from("sub\\magick.exe"))
+    );
+}

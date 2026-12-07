@@ -6,10 +6,15 @@
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::library::Kind;
 
 const SEARCH_ENDPOINT: &str = "https://api.klipy.com/api/v1/{key}/gifs/search";
+
+/// Overall HTTP timeout: a server that accepts and stalls a read must not hold the
+/// single search/thumbnail slot forever.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One GIF representation (URL plus its intrinsic size).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,6 +77,11 @@ impl std::error::Error for KlipyError {}
 
 /// The search transport boundary, so tests never touch the network.
 pub trait GifSource {
+    /// An owned transport for requests that must run off the UI thread.
+    fn background(&self) -> Option<Box<dyn GifSource + Send>> {
+        None
+    }
+
     fn search(&self, query: &str, page: u32, per_page: u32) -> Result<Page, KlipyError>;
 
     /// Fetches a GIF's bytes. Fakes override this; the empty source has nothing to fetch.
@@ -119,10 +129,15 @@ impl HttpSource {
 }
 
 impl GifSource for HttpSource {
+    fn background(&self) -> Option<Box<dyn GifSource + Send>> {
+        Some(Box::new(self.clone()))
+    }
+
     fn search(&self, query: &str, page: u32, per_page: u32) -> Result<Page, KlipyError> {
         let url = self.request_url(query, page, per_page);
         match ureq::get(&url)
             .set("User-Agent", &Self::user_agent())
+            .timeout(REQUEST_TIMEOUT)
             .call()
         {
             Ok(response) => {
@@ -132,14 +147,20 @@ impl GifSource for HttpSource {
                 parse_search_response(&body)
             }
             Err(ureq::Error::Status(status, _)) => Err(KlipyError::http(status)),
-            Err(ureq::Error::Transport(_)) => Err(KlipyError::message("could not reach Klipy")),
+            Err(ureq::Error::Transport(transport)) => {
+                Err(transport_error(&transport, "could not reach Klipy"))
+            }
         }
     }
 
     fn download(&self, url: &str) -> Result<Vec<u8>, KlipyError> {
         use std::io::Read;
 
-        match ureq::get(url).set("User-Agent", &Self::user_agent()).call() {
+        match ureq::get(url)
+            .set("User-Agent", &Self::user_agent())
+            .timeout(REQUEST_TIMEOUT)
+            .call()
+        {
             Ok(response) => {
                 let mut bytes = Vec::new();
                 response
@@ -149,10 +170,21 @@ impl GifSource for HttpSource {
                 Ok(bytes)
             }
             Err(ureq::Error::Status(status, _)) => Err(KlipyError::http(status)),
-            Err(ureq::Error::Transport(_)) => {
-                Err(KlipyError::message("could not download the GIF"))
+            Err(ureq::Error::Transport(transport)) => {
+                Err(transport_error(&transport, "could not download the GIF"))
             }
         }
+    }
+}
+
+/// Maps a transport failure, reporting timeouts distinctly so a stalled server does
+/// not look like a refused connection. The job slot still drains either way.
+fn transport_error(transport: &ureq::Transport, unreachable: &str) -> KlipyError {
+    let message = transport.to_string().to_lowercase();
+    if message.contains("timed out") || message.contains("timeout") {
+        KlipyError::message("Klipy timed out")
+    } else {
+        KlipyError::message(unreachable)
     }
 }
 

@@ -1,7 +1,7 @@
 //! Clipboard file references through the platform's tool.
 //!
 //! Linux gets a `text/uri-list` payload on stdin (`wl-copy` on Wayland, `xclip`/`xsel` on X11);
-//! macOS asks `osascript` to put a `POSIX file` on the pasteboard.
+//! macOS uses the pasteboard and Windows uses the native file-drop clipboard format.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -41,11 +41,15 @@ pub trait Clipboard {
     fn copy_file(&self, path: &Path) -> Result<(), ClipboardError>;
 }
 
+/// The Windows file-drop backend: copies one path, returning an error message on failure.
+pub type WindowsCopy = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
 /// The platform clipboard, spawning an injected runner.
 pub struct SystemClipboard {
     os: Os,
     session: Session,
     runner: Arc<dyn CommandRunner + Send + Sync>,
+    windows_copy: Option<WindowsCopy>,
 }
 
 impl SystemClipboard {
@@ -54,6 +58,22 @@ impl SystemClipboard {
             os,
             session,
             runner,
+            windows_copy: None,
+        }
+    }
+
+    /// Injects the Windows file-drop backend, so tests never touch the real clipboard.
+    pub fn with_windows_copy(
+        os: Os,
+        session: Session,
+        runner: Arc<dyn CommandRunner + Send + Sync>,
+        copy: WindowsCopy,
+    ) -> Self {
+        Self {
+            os,
+            session,
+            runner,
+            windows_copy: Some(copy),
         }
     }
 
@@ -74,6 +94,25 @@ impl SystemClipboard {
 impl Clipboard for SystemClipboard {
     fn copy_file(&self, path: &Path) -> Result<(), ClipboardError> {
         match self.os {
+            Os::Windows => {
+                let tool = "Windows clipboard".to_owned();
+                if let Some(copy) = &self.windows_copy {
+                    return copy(path).map_err(|message| ClipboardError::Failed { tool, message });
+                }
+                #[cfg(windows)]
+                {
+                    arboard::Clipboard::new()
+                        .and_then(|mut clipboard| clipboard.set().file_list(&[path]))
+                        .map_err(|error| ClipboardError::Failed {
+                            tool,
+                            message: error.to_string(),
+                        })
+                }
+                #[cfg(not(windows))]
+                {
+                    Err(ClipboardError::Missing { tool })
+                }
+            }
             Os::MacOs => {
                 let path = escape_applescript(&path.to_string_lossy());
                 let script = format!("set the clipboard to (POSIX file \"{path}\")");

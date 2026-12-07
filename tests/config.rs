@@ -3,7 +3,7 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::{config_file, no_env};
 use gif_search::config::{self, Config, ConfigError, DEFAULT_PER_PAGE, MAX_PER_PAGE, MIN_PER_PAGE};
@@ -308,35 +308,95 @@ fn a_config_without_the_rename_binding_gets_its_default_filled_in() {
 }
 
 /// `default_path` reads the process environment, so the check runs in a child copy of this test
-/// binary with `HOME` and `XDG_CONFIG_HOME` set on the child only; this process's env is untouched.
+/// binary with temporary config environment variables set on the child only.
 #[test]
-fn the_default_config_path_is_under_home_and_ignores_xdg_config_home() {
-    const NAME: &str = "the_default_config_path_is_under_home_and_ignores_xdg_config_home";
+fn the_default_config_path_uses_the_platform_config_directory() {
+    const NAME: &str = "the_default_config_path_uses_the_platform_config_directory";
     const CHILD: &str = "GIF_SEARCH_DEFAULT_PATH_CHILD";
+    const EXPECTED: &str = "GIF_SEARCH_DEFAULT_PATH_EXPECTED";
     if std::env::var_os(CHILD).is_some() {
-        let home = std::env::var_os("HOME").expect("the parent sets HOME");
-        assert_eq!(
-            config::default_path(),
-            Path::new(&home).join(".config/gif-search/config.toml")
-        );
+        let expected = PathBuf::from(std::env::var_os(EXPECTED).expect("the parent sets EXPECTED"));
+        assert_eq!(config::default_path(), expected);
         return;
+    }
+
+    fn run_child(name: &str, expected: &Path, vars: &[(&str, &Path)], remove: &[&str]) {
+        const CHILD: &str = "GIF_SEARCH_DEFAULT_PATH_CHILD";
+        const EXPECTED: &str = "GIF_SEARCH_DEFAULT_PATH_EXPECTED";
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .env(EXPECTED, expected);
+        for (key, value) in vars {
+            command.env(key, value);
+        }
+        for key in remove {
+            command.env_remove(key);
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "child failed:\n{stdout}");
+        // A filter that matched nothing would also exit 0.
+        assert!(
+            stdout.contains("1 passed"),
+            "the child ran the check:\n{stdout}"
+        );
     }
 
     let home = tempfile::tempdir().unwrap();
     let xdg = tempfile::tempdir().unwrap();
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", NAME])
-        .env(CHILD, "1")
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", xdg.path())
-        .output()
-        .unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let base_vars: [(&str, &Path); 3] = [
+        ("HOME", home.path()),
+        ("APPDATA", app_data.path()),
+        ("XDG_CONFIG_HOME", xdg.path()),
+    ];
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "child failed:\n{stdout}");
-    // A filter that matched nothing would also exit 0.
-    assert!(
-        stdout.contains("1 passed"),
-        "the child ran the check:\n{stdout}"
-    );
+    if cfg!(windows) {
+        // APPDATA wins when set.
+        run_child(
+            NAME,
+            &app_data.path().join("gif-search/config.toml"),
+            &[
+                base_vars[0],
+                base_vars[1],
+                base_vars[2],
+                ("USERPROFILE", profile.path()),
+            ],
+            &[],
+        );
+        // An empty APPDATA falls back to HOME and must not produce a relative path.
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", NAME])
+            .env(CHILD, "1")
+            .env(EXPECTED, home.path().join(".config/gif-search/config.toml"))
+            .env("HOME", home.path())
+            .env("APPDATA", "")
+            .env("XDG_CONFIG_HOME", xdg.path())
+            .env("USERPROFILE", profile.path());
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "empty APPDATA child failed:\n{stdout}"
+        );
+        assert!(stdout.contains("1 passed"), "empty APPDATA ran:\n{stdout}");
+        // Without APPDATA or HOME, USERPROFILE is the home.
+        run_child(
+            NAME,
+            &profile.path().join(".config/gif-search/config.toml"),
+            &[("USERPROFILE", profile.path())],
+            &["APPDATA", "HOME", "XDG_CONFIG_HOME"],
+        );
+    } else {
+        run_child(
+            NAME,
+            &home.path().join(".config/gif-search/config.toml"),
+            &base_vars,
+            &[],
+        );
+    }
 }

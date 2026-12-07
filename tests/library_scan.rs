@@ -734,6 +734,7 @@ fn a_file_unfinished_at_exit_is_picked_up_by_the_next_startup() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     use std::os::unix::fs::PermissionsExt;
@@ -753,6 +754,48 @@ fn a_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     let bytes = fs::read(&path).unwrap();
     let files = dir_files(dir.path());
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        matches!(
+            &result,
+            Err(library::SaveError::Library(library::LibraryError::Io { path: failed, .. }))
+                if failed == &path
+        ),
+        "{result:?}"
+    );
+    assert_eq!(bytes, big_gif_bytes(), "the original bytes are intact");
+    assert_eq!(files, ["big.gif"], "no temp file left behind");
+    assert_eq!(
+        fs::read(dir.path().join(MANIFEST_NAME)).unwrap(),
+        manifest_before
+    );
+    assert!(library.entries().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_replacement_that_cannot_be_written_leaves_the_original_intact() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.gif");
+    fs::write(&path, big_gif_bytes()).unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let found = library.scan().unwrap();
+    assert_eq!(found, [path.clone()]);
+    let prepared = library::prepare_file(dir.path(), &FakeRunner::default(), &path, true).unwrap();
+    let manifest_before = fs::read(dir.path().join(MANIFEST_NAME)).unwrap();
+
+    // An exclusive open makes the rename over the original fail on Windows.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let result = library.adopt(&path, Some(prepared));
+    drop(_held);
+    let bytes = fs::read(&path).unwrap();
+    let files = dir_files(dir.path());
 
     assert!(
         matches!(
@@ -873,6 +916,7 @@ fn a_conversion_interrupted_before_its_rename_is_finished_by_the_next_startup() 
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_png_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     use std::os::unix::fs::PermissionsExt;
@@ -890,6 +934,46 @@ fn a_png_replacement_that_cannot_be_fully_written_leaves_the_original_intact() {
     let bytes = fs::read(&path).unwrap();
     let files = dir_files(dir.path());
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(
+        matches!(
+            &result,
+            Err(library::SaveError::Library(library::LibraryError::Io { path: failed, .. }))
+                if failed == &path
+        ),
+        "{result:?}"
+    );
+    assert_eq!(bytes, fs::read(fixture("pixel.png")).unwrap());
+    assert_eq!(files, ["pic.png"], "no WebP or temp file left behind");
+    assert_eq!(
+        fs::read(dir.path().join(MANIFEST_NAME)).unwrap(),
+        manifest_before
+    );
+    assert!(library.entries().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_png_replacement_that_cannot_be_written_leaves_the_original_intact() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pic.png");
+    fs::copy(fixture("pixel.png"), &path).unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    assert_eq!(library.scan().unwrap(), [path.clone()]);
+    let prepared = library::prepare_file(dir.path(), &FakeRunner::default(), &path, true).unwrap();
+    let manifest_before = fs::read(dir.path().join(MANIFEST_NAME)).unwrap();
+
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let result = library.adopt(&path, Some(prepared));
+    drop(_held);
+    let bytes = fs::read(&path).unwrap();
+    let files = dir_files(dir.path());
 
     assert!(
         matches!(

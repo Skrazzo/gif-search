@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 pub enum Os {
     Linux,
     MacOs,
+    Windows,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,8 +34,16 @@ impl Env {
     /// The first executable `tool` on `PATH`, then (on macOS) the package-manager directories.
     /// Absolute or slash-containing paths are checked directly.
     pub fn find(&self, tool: &str) -> Option<PathBuf> {
-        let direct = Path::new(tool);
-        if direct.is_absolute() || tool.contains('/') {
+        let tool = if self.os == Os::Windows && Path::new(tool).extension().is_none() {
+            format!("{tool}.exe")
+        } else {
+            tool.to_owned()
+        };
+        let direct = Path::new(&tool);
+        if direct.is_absolute()
+            || tool.contains('/')
+            || (self.os == Os::Windows && tool.contains('\\'))
+        {
             return (self.is_executable)(direct).then(|| direct.to_path_buf());
         }
         let extra = if self.os == Os::MacOs {
@@ -46,13 +55,15 @@ impl Env {
             .iter()
             .map(PathBuf::as_path)
             .chain(extra.iter().map(|directory| Path::new(*directory)))
-            .map(|directory| directory.join(tool))
+            .map(|directory| directory.join(&tool))
             .find(|candidate| (self.is_executable)(candidate))
     }
 
     /// Reads the real process environment.
     pub fn detect() -> Self {
-        let os = if cfg!(target_os = "macos") {
+        let os = if cfg!(windows) {
+            Os::Windows
+        } else if cfg!(target_os = "macos") {
             Os::MacOs
         } else {
             Os::Linux
@@ -99,7 +110,11 @@ pub fn check(env: &Env) -> Result<(), Vec<MissingTool>> {
     if !has(env, "magick") {
         missing.push(MissingTool {
             name: "magick",
-            hint: "install imagemagick (e.g. `pacman -S imagemagick` or `apt install imagemagick`)",
+            hint: match env.os {
+                Os::Windows => "install ImageMagick and add its installation directory to PATH",
+                Os::MacOs => "install ImageMagick (e.g. `brew install imagemagick`)",
+                Os::Linux => "install imagemagick (e.g. `pacman -S imagemagick` or `apt install imagemagick`)",
+            },
         });
     }
 

@@ -7,8 +7,8 @@ Project guidance for coding agents.
 | File | Read when |
 | --- | --- |
 | [`docs/spec.md`](docs/spec.md) | Before any feature work. It defines what gets ported, adjusted, or upgraded in the Rust rewrite. |
-| [`.opencode/skills/rune/SKILL.md`](.opencode/skills/rune/SKILL.md) | Before writing or changing UI. Load it with the `skill` tool (`rune`). Rune is an uncommon framework — do not guess its API. |
-| [`.opencode/skills/testing/SKILL.md`](.opencode/skills/testing/SKILL.md) | Before writing or running tests. Load it with the `skill` tool (`testing`). |
+| [`.agents/skills/rune/SKILL.md`](.agents/skills/rune/SKILL.md) | Before writing or changing UI. Load it with the `skill` tool (`rune`). Rune is an uncommon framework — do not guess its API. |
+| [`.agents/skills/testing/SKILL.md`](.agents/skills/testing/SKILL.md) | Before writing or running tests. Load it with the `skill` tool (`testing`). |
 
 Working rules: TDD (failing test first), one task per commit, and the pre-commit hook
 runs `just lint && just test`. Update the `rune` and `testing` skills with new or changed

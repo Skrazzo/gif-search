@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use gif_search::library::manifest::{Kind, MANIFEST_NAME, Manifest, Source};
-use gif_search::library::{Entry, Library, RenameError, safe_stem, write_atomic};
+use gif_search::library::{Entry, Library, LibraryError, RenameError, safe_stem, write_atomic};
 
 fn manifest_path(dir: &Path) -> std::path::PathBuf {
     dir.join(MANIFEST_NAME)
@@ -422,10 +422,9 @@ fn deleting_an_entry_whose_file_vanished_still_removes_it() {
     assert!(reloaded.entries.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_delete_leaves_the_library_unchanged() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let mut library = Library::open(dir.path()).unwrap();
     let entry = library
@@ -442,16 +441,87 @@ fn a_failed_delete_leaves_the_library_unchanged() {
         )
         .unwrap();
 
-    // A write-protected library directory makes removing the media file fail.
-    let mut perms = fs::metadata(dir.path()).unwrap().permissions();
-    perms.set_mode(0o555);
-    fs::set_permissions(dir.path(), perms.clone()).unwrap();
+    // Replacing the media file with a directory makes `remove_file` fail while the
+    // manifest save succeeds, covering the removal-failure rollback.
+    let media = dir.path().join("kept.gif");
+    fs::remove_file(&media).unwrap();
+    fs::create_dir(&media).unwrap();
+    let manifest_before = fs::read(manifest_path(dir.path())).unwrap();
     let result = library.delete("kept", Kind::Gif);
-    perms.set_mode(0o755);
-    fs::set_permissions(dir.path(), perms).unwrap();
+    assert!(media.is_dir(), "the directory was not removed");
+
+    assert!(result.is_err(), "the removal failure is reported");
+    assert!(
+        matches!(result, Err(LibraryError::Io { .. })),
+        "the save succeeded so the removal is what failed"
+    );
+    assert_eq!(library.entries(), [entry], "memory keeps the entry");
+    assert!(media.is_dir(), "the blocking directory is still there");
+    assert_eq!(
+        fs::read(manifest_path(dir.path())).unwrap(),
+        manifest_before,
+        "the manifest is unchanged"
+    );
+    assert!(media_files(dir.path()).is_empty(), "no media file remains");
+}
+
+#[test]
+fn a_delete_whose_manifest_cannot_be_saved_keeps_the_media_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "kept", Kind::Gif, Source::Remote, b"gif");
+    let manifest = manifest_path(dir.path());
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir(&manifest).unwrap();
+
+    let error = library.delete("kept", Kind::Gif).unwrap_err();
+
+    assert!(
+        matches!(error, LibraryError::Manifest(_)),
+        "the save failure is reported: {error:?}"
+    );
+    assert_eq!(
+        fs::read(dir.path().join(&entry.file)).unwrap(),
+        b"gif",
+        "the media bytes survive"
+    );
+    assert!(manifest.is_dir(), "no partial manifest written");
+    assert_eq!(library.entries(), [entry], "memory keeps the entry");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_failed_delete_leaves_the_library_unchanged() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "kept", Kind::Gif, Source::Remote, b"gif");
+    let file_path = dir.path().join(&entry.file);
+
+    // An exclusive open without FILE_SHARE_DELETE makes removal fail on Windows.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file_path)
+        .unwrap();
+    let manifest_before = fs::read(manifest_path(dir.path())).unwrap();
+    let result = library.delete("kept", Kind::Gif);
+    drop(_held);
 
     assert!(result.is_err(), "the removal failure is reported");
     assert_eq!(library.entries(), [entry], "memory keeps the entry");
+    assert_eq!(fs::read(&file_path).unwrap(), b"gif");
+    assert_eq!(
+        fs::read(manifest_path(dir.path())).unwrap(),
+        manifest_before,
+        "the manifest is unchanged"
+    );
+    assert_eq!(
+        media_files(dir.path()),
+        [("kept.gif".to_string(), b"gif".to_vec())],
+        "nothing was removed"
+    );
 }
 
 #[test]
@@ -752,6 +822,7 @@ fn an_import_cannot_take_the_id_of_another_variant_of_its_type() {
     assert_eq!(fs::read(dir.path().join("cat.gif")).unwrap(), b"cat");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_rename_never_replaces_a_target_that_appeared_on_disk() {
     let dir = tempfile::tempdir().unwrap();
@@ -776,6 +847,42 @@ fn a_rename_never_replaces_a_target_that_appeared_on_disk() {
     );
     assert_eq!(fs::read(dir.path().join("cat.gif")).unwrap(), b"cat");
     assert_eq!(fs::read(manifest_path(dir.path())).unwrap(), manifest);
+    assert_eq!(library.entries(), [entry]);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_failed_rename_rolls_back_and_leaves_both_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "cat", Kind::Gif, Source::Import, b"cat");
+    let from = dir.path().join(&entry.file);
+    let manifest_before = fs::read(manifest_path(dir.path())).unwrap();
+
+    // An exclusive open lets the hard link land but makes removing the source fail.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&from)
+        .unwrap();
+    let error = library.rename("cat", Kind::Gif, "new").unwrap_err();
+    drop(_held);
+
+    assert!(
+        matches!(error, RenameError::Library(_)),
+        "the move failure is reported, not Taken: {error}"
+    );
+    assert_eq!(fs::read(&from).unwrap(), b"cat", "the source survives");
+    assert!(
+        !dir.path().join("new.gif").exists(),
+        "the half-moved target is cleaned up"
+    );
+    assert_eq!(
+        fs::read(manifest_path(dir.path())).unwrap(),
+        manifest_before
+    );
     assert_eq!(library.entries(), [entry]);
 }
 
@@ -806,4 +913,75 @@ fn two_library_directories_opened_in_turn_stay_separate() {
         fs::read(manifest_path(first_dir.path())).unwrap(),
         first_manifest
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_saves_media_whose_id_is_a_reserved_device_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(&mut library, "NUL.photo", Kind::Gif, Source::Remote, b"cat");
+    assert_eq!(entry.file, "_NUL.photo.gif");
+    assert_eq!(fs::read(dir.path().join(&entry.file)).unwrap(), b"cat");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_safe_stem_rejects_reserved_characters() {
+    assert_eq!(safe_stem("a:b"), "a_b");
+    assert_eq!(safe_stem("a?b"), "a_b");
+    assert_eq!(safe_stem("a*b"), "a_b");
+    assert_eq!(safe_stem("a\"b"), "a_b");
+    assert_eq!(safe_stem("a<b>c"), "a_b_c");
+    assert_eq!(safe_stem("a/b\\c:d"), "a_b_c_d");
+    assert_eq!(safe_stem("con"), "_con");
+    assert_eq!(safe_stem("COM1.gif"), "_COM1.gif");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_safe_stem_trims_trailing_spaces_and_dots() {
+    assert_eq!(safe_stem("photo..."), "photo");
+    assert_eq!(safe_stem("trailing "), "trailing");
+    assert_eq!(safe_stem("name. "), "name");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_hostile_ids_stay_inside_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    let entry = add(
+        &mut library,
+        "a:b/c?d",
+        Kind::Gif,
+        Source::Remote,
+        b"hostile",
+    );
+    assert_eq!(entry.file, "a_b_c_d.gif");
+    let path = dir.path().join(&entry.file);
+    assert_eq!(path.parent(), Some(dir.path()));
+    assert_eq!(fs::read(&path).unwrap(), b"hostile");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_case_only_rename_keeps_the_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path()).unwrap();
+    add(&mut library, "cat", Kind::Gif, Source::Remote, b"cat");
+
+    let renamed = library.rename("cat", Kind::Gif, "Cat").unwrap();
+
+    assert_eq!(renamed.title, "Cat");
+    assert_eq!(renamed.file, "Cat.gif");
+    assert_eq!(fs::read(dir.path().join("Cat.gif")).unwrap(), b"cat");
+    let gifs: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.to_lowercase().ends_with(".gif"))
+        .collect();
+    assert_eq!(gifs, ["Cat.gif"], "the old casing is gone: {gifs:?}");
+    let reloaded = Library::open(dir.path()).unwrap();
+    assert_eq!(reloaded.entries()[0].file, "Cat.gif");
 }

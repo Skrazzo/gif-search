@@ -1169,6 +1169,7 @@ dependencies = [
 name = "gif-search"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "percent-encoding",
  "proptest",
  "rune",
@@ -1177,6 +1178,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.22.27",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

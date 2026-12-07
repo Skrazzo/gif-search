@@ -193,20 +193,25 @@ fn the_controls_sit_in_one_row_and_the_progress_bar_fills_the_rest() {
     assert!(done < 10, "still importing");
 
     let start = rect(&runtime, "import-start");
+    let browse = rect(&runtime, "import-browse");
     let compress = rect(&runtime, "import-compress");
     let progress = rect(&runtime, "import-progress-row");
     let controls = rect(&runtime, "import-controls");
     assert!(controls[1] > drop[1] + drop[3], "under the drop zone");
     let centre = |rect: [f32; 4]| rect[1] + rect[3] / 2.0;
-    for (name, part) in [("compress", compress), ("progress", progress)] {
+    for (name, part) in [
+        ("browse", browse),
+        ("compress", compress),
+        ("progress", progress),
+    ] {
         assert!(
             (centre(part) - centre(start)).abs() < 1.0,
             "{name} is on the button's row"
         );
     }
     assert!(
-        start[0] + start[2] <= compress[0],
-        "Import, then the checkbox"
+        start[0] + start[2] <= browse[0] && browse[0] + browse[2] <= compress[0],
+        "Browse appears between Import and the checkbox"
     );
     assert!(
         compress[0] + compress[2] <= progress[0],
@@ -225,6 +230,18 @@ fn the_controls_sit_in_one_row_and_the_progress_bar_fills_the_rest() {
     assert_eq!(
         element(&runtime, "import-progress-text").text,
         Some(format!("{done} / 10"))
+    );
+}
+
+#[test]
+fn the_browse_button_uses_the_theme_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = render(start(dir.path()));
+    open_import(&mut runtime);
+
+    assert_eq!(
+        element(&runtime, "import-browse").fill,
+        runtime.state.config.colors.surface
     );
 }
 
@@ -859,4 +876,32 @@ fn the_import_footer_hides_bindings_that_do_not_apply() {
             action.name()
         );
     }
+}
+
+#[test]
+fn browse_queues_selected_files_alongside_dropped_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut runtime = render(start(dir.path()));
+    open_import(&mut runtime);
+    let gif = fixture("animated.gif");
+    let png = fixture("pixel.png");
+    drop_paths(&mut runtime, vec![gif.clone()]);
+
+    click(&mut runtime, "import-browse");
+    let (kind, options) = runtime.file_dialog().unwrap();
+    assert_eq!(kind, rune::FileDialogKind::Open);
+    assert_eq!(options.filters[0].1, gif_search::ui::import::EXTENSIONS,);
+    runtime
+        .resolve_file_dialog_files(Some(vec![gif.clone(), png.clone()]))
+        .unwrap();
+    advance(&mut runtime, 2);
+
+    let queued: Vec<_> = runtime
+        .state
+        .import_items
+        .iter()
+        .map(|item| item.file.as_ref().unwrap())
+        .collect();
+    assert_eq!(queued, [&gif, &png]);
+    assert!(!runtime.state.import_running);
 }

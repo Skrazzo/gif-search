@@ -145,12 +145,11 @@ fn an_x11_session_falls_back_to_xsel_when_xclip_is_missing() {
 
 #[test]
 fn macos_uses_osascript_with_a_posix_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = path_with_space(&dir);
+    let path = Path::new("/tmp/my gif.gif");
     let runner = Arc::new(FakeRunner::default());
     let clipboard = clipboard(Os::MacOs, Session::Wayland, runner.clone());
 
-    clipboard.copy_file(&path).unwrap();
+    clipboard.copy_file(path).unwrap();
 
     let calls = runner.calls();
     assert_eq!(calls.len(), 1);
@@ -280,4 +279,60 @@ fn a_failure_never_panics() {
 
     assert!(result.is_ok());
     assert!(result.unwrap().is_err());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn windows_without_a_backend_reports_a_missing_tool() {
+    let runner = Arc::new(FakeRunner::default());
+    let clipboard = clipboard(Os::Windows, Session::Wayland, runner);
+
+    let error = clipboard.copy_file(Path::new("/tmp/a.gif")).unwrap_err();
+
+    assert_eq!(
+        error,
+        ClipboardError::Missing {
+            tool: "Windows clipboard".to_string()
+        }
+    );
+}
+
+#[test]
+fn windows_copies_through_the_injected_file_list_backend() {
+    use std::sync::Mutex;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen.clone();
+    let runner = Arc::new(FakeRunner::default());
+    let clipboard = SystemClipboard::with_windows_copy(
+        Os::Windows,
+        Session::Wayland,
+        runner,
+        Arc::new(move |path: &Path| {
+            seen_clone.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }),
+    );
+
+    let path = Path::new("/tmp/my gif.gif");
+    clipboard.copy_file(path).unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![path.to_path_buf()]);
+}
+
+#[test]
+fn a_windows_backend_failure_names_the_tool() {
+    let runner = Arc::new(FakeRunner::default());
+    let clipboard = SystemClipboard::with_windows_copy(
+        Os::Windows,
+        Session::Wayland,
+        runner,
+        Arc::new(|_: &Path| Err("locked".to_string())),
+    );
+
+    let error = clipboard.copy_file(Path::new("/tmp/a.gif")).unwrap_err();
+
+    assert!(matches!(error, ClipboardError::Failed { .. }), "{error:?}");
+    assert!(error.to_string().contains("Windows clipboard"), "{error}");
+    assert!(error.to_string().contains("locked"), "{error}");
 }

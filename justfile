@@ -2,6 +2,8 @@
 #
 # Recipes are non-interactive and exit non-zero on failure: hooks and agents call them.
 
+set windows-shell := ["powershell.exe", "-NoProfile", "-Command"]
+
 home := env_var_or_default("HOME", "/tmp")
 bin := home / ".local" / "bin"
 
@@ -9,6 +11,10 @@ bin := home / ".local" / "bin"
 [private]
 default:
     @just --list
+
+# Build the release executables
+build:
+    cargo build --release
 
 # Build and run the development app
 run:
@@ -25,16 +31,23 @@ lint:
     cargo test --test no_hardcoded_colors
 
 # One-time local setup: fetch dependencies and enable the git hooks
+[unix]
 setup:
     cargo fetch
     chmod +x .githooks/pre-commit
     git config core.hooksPath .githooks
 
+# Fetch dependencies and enable the git hooks
+[windows]
+setup:
+    cargo fetch
+    git config core.hooksPath .githooks
+
 # Release build, install the `gif` command and the desktop entry (an app bundle on macOS)
-install:
+[unix]
+install: build
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --release
     install -d "{{bin}}"
     install -m 755 target/release/gif-search "{{bin}}/gif"
     if [ "$(uname -s)" = "Darwin" ]; then
@@ -47,7 +60,13 @@ install:
         printf '[Desktop Entry]\nType=Application\nName=gif-search\nComment=Search GIFs and copy them\nExec=%s\nTerminal=false\nCategories=Graphics;Utility;\n' "{{bin}}/gif" > "{{home}}/.local/share/applications/gif.desktop"
     fi
 
+# Install gif.exe in the current user's local programs directory
+[windows]
+install: build
+    $ErrorActionPreference = 'Stop'; $directory = Join-Path $env:LOCALAPPDATA 'Programs/gif-search'; New-Item -ItemType Directory -Force -Path $directory > $null; Copy-Item -LiteralPath 'target/release/gif-search.exe' -Destination (Join-Path $directory 'gif.exe') -Force
+
 # Remove the `gif` command, the desktop entry and the macOS app bundle
+[unix]
 uninstall:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -55,7 +74,13 @@ uninstall:
     rm -f "{{home}}/.local/share/applications/gif.desktop"
     rm -rf "{{home}}/Applications/gif-search.app"
 
+# Remove the installed Windows command
+[windows]
+uninstall:
+    $ErrorActionPreference = 'Stop'; $exe = Join-Path $env:LOCALAPPDATA 'Programs/gif-search/gif.exe'; if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe }
+
 # Reclaim disk: cargo never deletes old artifact variants or leaked rustc temp dirs
+[unix]
 prune days="7":
     #!/usr/bin/env bash
     set -euo pipefail

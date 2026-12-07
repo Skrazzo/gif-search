@@ -188,6 +188,15 @@ Taffy 0.15 Flexbox + CSS Grid. Every element defaults to `display: flex`,
 - Respect Reduce Motion: it is handled by the framework (spatial travel becomes a fade),
   so prefer spring/transition APIs over hand-rolled timers.
 
+### Windows window chrome and placement
+
+Use `Titlebar::controls(false)` with the existing header's `.window_drag()` region.
+Rune keeps the native resize edges and window menu with this custom frame.
+The Windows entry point uses `run_windows` to choose a display before creating
+the window, using physical coordinates for the pointer, work area, and size.
+Rune's Windows `.centered()` centers on the window's existing display and
+uses a quarter of the spare height above it.
+
 ### Looping rotation (verified, phase 4)
 
 `El::rotate_motion(anim)` takes an `Anim`, which has only curve/delay/blend/velocity/token: it
@@ -677,3 +686,6 @@ This was the cause of "modal elements do not exist" when seeding a test state.
 - Defer disk/network/indexing startup to `App::on_ready`, not `main` or `view`.
 - Rune is pre-release and `dev` moves; if an API differs from this file, trust the
   pinned `rev`'s source and examples, then update this skill.
+
+Settings and Import share a checkbox with a `muted` outline so it stays visible against a surface.
+Klipy search and thumbnail workers wake Rune after sending their results to `poll`.

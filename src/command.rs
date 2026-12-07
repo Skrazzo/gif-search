@@ -102,7 +102,16 @@ impl CommandRunner for SystemRunner {
         // Resolve like the startup check: a Finder-launched app's PATH omits Homebrew/MacPorts.
         let resolved = crate::requirements::find_tool(program);
         let executable = resolved.as_deref().unwrap_or_else(|| Path::new(program));
-        let mut child = match Command::new(executable)
+        let mut command = Command::new(executable);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = match command
             .args(args)
             .stdin(if stdin.is_empty() {
                 Stdio::null()

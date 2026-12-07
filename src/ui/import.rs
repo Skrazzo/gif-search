@@ -5,13 +5,13 @@ use std::path::Path;
 
 use rune::tok::type_;
 use rune::{
-    Cursor, DragOperation, DragOperations, DropFeedback, El, Shape, Tx, canvas_with, col, el, row,
-    text,
+    Cursor, DragOperation, DragOperations, DropFeedback, El, FileDialogOptions, Shape, Tx,
+    canvas_with, col, el, row, text,
 };
 
-use crate::app::{AppState, STATUS_SKIPPED};
+use crate::app::{AppState, Mode, STATUS_SKIPPED};
 use crate::theme::{Palette, RADIUS};
-use crate::ui::grid;
+use crate::ui::{grid, modal};
 
 /// The image formats import accepts, lower-case and without dots.
 pub const EXTENSIONS: &[&str] = &["gif", "webp", "png", "jpg", "jpeg"];
@@ -31,8 +31,7 @@ pub fn is_supported(path: &Path) -> bool {
         })
 }
 
-/// The drop zone, then one row of controls: the Import button, the Compress GIFs checkbox and,
-/// while a batch runs, the progress bar filling the rest of the row.
+/// The drop zone and import controls, including progress while a batch runs.
 pub fn view(state: &AppState, colors: Palette) -> El {
     let drop = col()
         .key("import-drop")
@@ -63,34 +62,13 @@ pub fn view(state: &AppState, colors: Palette) -> El {
                 .color(colors.muted),
         );
 
-    let mut checkbox = el()
-        .key("import-compress-box")
-        .size(CHECKBOX_SIDE, CHECKBOX_SIDE)
-        .radius(3.0)
-        .border(1.0, colors.border);
-    checkbox = if state.import_compress {
-        checkbox.fill(colors.accent).child(
-            canvas_with(move |size: [f32; 2], _scale: f32| {
-                Shape::new().stroke(check_points(size), CHECK_STROKE, colors.background)
-            })
-            .key("import-compress-check")
-            .size(CHECKBOX_SIDE, CHECKBOX_SIDE),
-        )
-    } else {
-        checkbox.fill(colors.surface)
-    };
-    let compress = row()
-        .key("import-compress")
-        .role("checkbox")
-        .label("Compress GIFs")
-        .checked(state.import_compress)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .gap(8.0)
-        .center_y()
-        .on_press(|state: &mut AppState| state.import_compress = !state.import_compress)
-        .child(checkbox)
-        .child(text("Compress GIFs").font(type_::BODY).color(colors.text));
+    let compress = checkbox(
+        "import-compress",
+        "Compress GIFs",
+        state.import_compress,
+        colors,
+    )
+    .on_press(|state: &mut AppState| state.import_compress = !state.import_compress);
 
     let start = row()
         .key("import-start")
@@ -104,12 +82,41 @@ pub fn view(state: &AppState, colors: Palette) -> El {
         .on_press(|state: &mut AppState| state.start_import())
         .child(text("Import").font(type_::BODY).color(colors.background));
 
+    let browse = modal::button("import-browse", "Browse…", colors, false)
+        .fill(colors.surface)
+        .border(1.0, colors.border)
+        .disabled(state.import_running)
+        .on_press_tx(|state: &mut AppState, tx: &mut Tx| {
+            if state.import_running {
+                return;
+            }
+            let options = FileDialogOptions {
+                title: "Choose files to import".into(),
+                ..Default::default()
+            }
+            .filter("GIF and image files", EXTENSIONS);
+            tx.open_files(options, |state: &mut AppState, result, tx| {
+                if state.mode != Mode::Import || state.import_running {
+                    return;
+                }
+                match result {
+                    Ok(Some(paths)) => state.add_import_files(&paths),
+                    Ok(None) => {}
+                    Err(error) => {
+                        state.status = Some(format!("Could not browse files: {error}"));
+                        state.status_until = tx.clock() + 5.0;
+                    }
+                }
+            });
+        });
+
     let mut controls = row()
         .key("import-controls")
         .w_full()
         .gap(16.0)
         .center_y()
         .child(start)
+        .child(browse)
         .child(compress);
     if let Some((done, total)) = state.import_progress {
         let fraction = if total == 0 {
@@ -205,4 +212,34 @@ mod tests {
             "Dolphin's Move default must be advertised or the drop is never delivered"
         );
     }
+}
+
+pub(crate) fn checkbox(key: &str, label: &'static str, checked: bool, colors: Palette) -> El {
+    let square = el()
+        .key(format!("{key}-box"))
+        .size(CHECKBOX_SIDE, CHECKBOX_SIDE)
+        .radius(3.0)
+        .border(1.0, colors.muted);
+    let square = if checked {
+        square.fill(colors.accent).child(
+            canvas_with(move |size: [f32; 2], _scale: f32| {
+                Shape::new().stroke(check_points(size), CHECK_STROKE, colors.background)
+            })
+            .key(format!("{key}-check"))
+            .size(CHECKBOX_SIDE, CHECKBOX_SIDE),
+        )
+    } else {
+        square.fill(colors.surface)
+    };
+    row()
+        .key(key.to_owned())
+        .role("checkbox")
+        .label(label)
+        .checked(checked)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .gap(8.0)
+        .center_y()
+        .child(square)
+        .child(text(label).font(type_::BODY).color(colors.text))
 }

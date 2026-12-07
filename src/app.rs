@@ -14,7 +14,7 @@ use crate::clipboard::{Clipboard, EmptyClipboard, SystemClipboard};
 use crate::command::{CommandRunner, SystemRunner};
 use crate::config::{self, Config};
 use crate::keybinds::{Action, Combo, ComboKey, SETTINGS_SHORTCUT, SHORTCUTS_SHORTCUT};
-use crate::klipy::{EmptySource, GifResult, GifSource, HttpSource, Media};
+use crate::klipy::{EmptySource, GifResult, GifSource, HttpSource, KlipyError, Media, Page};
 use crate::library::{self, Entry, Kind, Library, paths};
 use crate::requirements;
 use crate::ui::media::Media as MediaPath;
@@ -69,6 +69,62 @@ pub struct Request {
     pub generation: u64,
 }
 
+/// A queued network operation and the channel its worker uses to return the result.
+pub struct NetworkJob<K, T> {
+    key: K,
+    result: mpsc::Receiver<Result<T, KlipyError>>,
+}
+
+/// Owns a worker's result sender and the UI waker, disconnecting before waking:
+/// without a wake an idle app runs no frame, so `poll` would never drain a dead
+/// worker's slot and `search_job` would block every later search. Dropping the
+/// sender first guarantees a woken frame observes the disconnect (or the queued
+/// result), and building the guard before `spawn` wakes even when spawning fails.
+struct WorkerSignal<M> {
+    sender: Option<mpsc::Sender<M>>,
+    waker: Option<rune::Waker>,
+}
+
+impl<M> Drop for WorkerSignal<M> {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(wake) = self.waker.take() {
+            wake();
+        }
+    }
+}
+
+impl<K, T: Send + 'static> NetworkJob<K, T> {
+    fn start(
+        key: K,
+        waker: rune::Waker,
+        work: impl FnOnce() -> Result<T, KlipyError> + Send + 'static,
+    ) -> Self {
+        let (sender, result) = mpsc::channel();
+        let signal = WorkerSignal {
+            sender: Some(sender),
+            waker: Some(waker),
+        };
+        let _ = std::thread::Builder::new().spawn(move || {
+            let mut signal = signal;
+            let outcome = work();
+            let _ = signal.sender.take().map(|sender| sender.send(outcome));
+        });
+        Self { key, result }
+    }
+
+    fn take(slot: &mut Option<Self>) -> Option<(K, Result<T, KlipyError>)> {
+        let result = match slot.as_ref()?.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(KlipyError::message("network worker stopped"))
+            }
+        };
+        Some((slot.take().unwrap().key, result))
+    }
+}
+
 /// A pending delete: the variant under the selection and when the arm expires.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeleteArm {
@@ -116,8 +172,10 @@ pub struct AppState {
     pub search_query: String,
     /// The last page loaded for `search_query`.
     pub page: u32,
-    /// At most one request is in flight/queued.
+    /// The latest page request waiting for the search worker.
     pub request: Option<Request>,
+    pub search_job: Option<NetworkJob<Request, Page>>,
+    pub thumbnail_job: Option<NetworkJob<String, Vec<u8>>>,
     /// Frames to wait before running `request`, so the loading status paints first.
     pub request_cooldown: u8,
     /// The filtered library hits shown first for the current search (manifest order);
@@ -201,6 +259,8 @@ impl Default for AppState {
             search_query: String::new(),
             page: 0,
             request: None,
+            search_job: None,
+            thumbnail_job: None,
             request_cooldown: 0,
             search_library: Vec::new(),
             debounce_target: None,
@@ -636,6 +696,7 @@ impl AppState {
         if self.mode != Mode::Search
             || !self.has_next
             || self.request.is_some()
+            || self.search_job.is_some()
             || self.search_query.is_empty()
             || self.items.is_empty()
         {
@@ -654,6 +715,9 @@ impl AppState {
 
     fn search_first_page(&mut self) {
         self.start_search(&self.query.text.clone());
+        if self.source.background().is_some() {
+            return;
+        }
         let Some(request) = self.request.take() else {
             return;
         };
@@ -779,6 +843,12 @@ pub fn apply_page(
         return false;
     }
 
+    let handoff_focus = page_number <= 1
+        && state.query.text.trim() == state.search_query
+        && state.settings.is_none()
+        && state.modal.is_none()
+        && state.shortcuts_return_to_search.is_none();
+
     match result {
         Ok(mut page) => {
             state.page = page_number;
@@ -808,7 +878,7 @@ pub fn apply_page(
 
             // Page 1 hands focus to the grid so h/j/k/l move right away. The search box
             // claims no focus, or its model would win over this request.
-            if page_number <= 1 {
+            if handoff_focus {
                 state.query.focused = false;
                 tx.scroll_to_instant(grid::viewport_key(state.mode), 0.0, 0.0);
                 if let Some(item) = state.items.first() {
@@ -822,7 +892,7 @@ pub fn apply_page(
         Err(error) => {
             state.status = Some(format!("Search failed: {error}"));
             state.status_until = now + 5.0;
-            if page_number <= 1 {
+            if handoff_focus {
                 // The grid keeps the library hits; the query stays for editing.
                 state.query.focused = false;
                 focus_grid(state, tx);
@@ -987,12 +1057,11 @@ fn finish_import(state: &mut AppState, now: f64, total: u32) {
     let imported = total.saturating_sub(state.import_skipped);
     state.import_running = false;
     state.import_progress = None;
-    state.mode = Mode::Home;
     state.import_items.clear();
     state.import_return = Mode::Home;
-    state.selected = 0;
-    state.scroll_y = 0.0;
-    refresh_home(state);
+    // A page parked while the batch ran must not land on Home: invalidate the
+    // search (bumping the generation) before the next poll can take it.
+    return_home(state);
     let skipped = state.import_skipped_total();
     state.status = Some(if skipped > 0 {
         format!("{STATUS_IMPORTED} {imported} · {skipped} {STATUS_SKIPPED}")
@@ -1027,9 +1096,14 @@ fn advance_optimise(state: &mut AppState) -> bool {
                 let (sender, receiver) = mpsc::channel();
                 let dir = library.dir().to_path_buf();
                 let runner = state.runner.clone();
+                let signal = WorkerSignal {
+                    sender: Some(sender),
+                    waker: Some(waker),
+                };
                 std::thread::spawn(move || {
-                    let _ = sender.send(library::prepare_file(&dir, runner.as_ref(), &path, true));
-                    waker();
+                    let mut signal = signal;
+                    let outcome = library::prepare_file(&dir, runner.as_ref(), &path, true);
+                    let _ = signal.sender.take().map(|sender| sender.send(outcome));
                 });
                 state.optimise_job = Some(receiver);
                 break;
@@ -1083,6 +1157,7 @@ fn return_home(state: &mut AppState) {
     state.status = None;
     state.request = None;
     state.search_query.clear();
+    state.generation += 1;
     state.page = 0;
     refresh_home(state);
 }
@@ -1358,13 +1433,33 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    if state.request_cooldown > 0 {
-        state.request_cooldown -= 1;
-    } else if let Some(request) = state.request.take() {
-        let result = state
-            .source
-            .search(&request.query, request.page, state.config.per_page);
+    if matches!(state.mode, Mode::Home | Mode::Search)
+        && let Some((request, result)) = NetworkJob::take(&mut state.search_job)
+    {
         changed |= apply_page(state, request.generation, request.page, result, now, tx);
+    }
+
+    if state.mode == Mode::Search {
+        if state.request_cooldown > 0 {
+            state.request_cooldown -= 1;
+        } else if state.search_job.is_none()
+            && let Some(request) = state.request.take()
+        {
+            if let (Some(source), Some(media)) = (state.source.background(), state.media.as_ref()) {
+                let query = request.query.clone();
+                let page = request.page;
+                let per_page = state.config.per_page;
+                state.search_job = Some(NetworkJob::start(request, media.waker(), move || {
+                    source.search(&query, page, per_page)
+                }));
+            } else {
+                let result =
+                    state
+                        .source
+                        .search(&request.query, request.page, state.config.per_page);
+                changed |= apply_page(state, request.generation, request.page, result, now, tx);
+            }
+        }
     }
 
     if state.copy_cooldown > 0 {
@@ -1379,16 +1474,34 @@ pub fn poll(state: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 
     changed |= advance_optimise(state);
 
-    // The visible grid asked for one remote thumbnail; fetch it now (never in `view`), so the
-    // next commit paints it. A failure leaves the title fallback and never fails the page.
-    if let Some(media) = state.media.as_ref()
-        && let Some(url) = media.pending()
-    {
-        match state.source.download(&url) {
-            Ok(bytes) => media.put_bytes(&url, bytes),
-            Err(_) => media.fail(&url),
+    // Fetch one visible thumbnail at a time. Failure leaves the title fallback.
+    // A landed result is applied before the next fetch starts: `pending` is only
+    // cleared by `put_bytes`/`fail`, so starting first would requeue the same URL.
+    if let Some(media) = state.media.as_ref() {
+        if let Some((url, result)) = NetworkJob::take(&mut state.thumbnail_job) {
+            match result {
+                Ok(bytes) => media.put_bytes(&url, bytes),
+                Err(_) => media.fail(&url),
+            }
+            changed = true;
         }
-        changed = true;
+        if state.thumbnail_job.is_none()
+            && let Some(url) = media.pending()
+        {
+            if let Some(source) = state.source.background() {
+                let download_url = url.clone();
+                state.thumbnail_job = Some(NetworkJob::start(url, media.waker(), move || {
+                    source.download(&download_url)
+                }));
+            } else {
+                let result = state.source.download(&url);
+                match result {
+                    Ok(bytes) => media.put_bytes(&url, bytes),
+                    Err(_) => media.fail(&url),
+                }
+                changed = true;
+            }
+        }
     }
     if state
         .media
@@ -1626,7 +1739,7 @@ fn header(colors: crate::theme::Palette, back: bool, content: El) -> El {
         .py(8.0)
         .gap(8.0)
         .center_y()
-        // The header is the drag handle now that macOS hides the titlebar controls.
+        // The header is the drag handle when caption controls are hidden.
         .window_drag();
     if back {
         row = row.child(back_button(colors));
@@ -1720,4 +1833,53 @@ fn home_page(state: &AppState, colors: crate::theme::Palette, scale: f32) -> El 
             footer_status(state).as_deref(),
             footer_screen,
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn worker_signal_disconnects_before_waking() {
+        let (sender, receiver) = mpsc::channel::<Result<String, KlipyError>>();
+        let receiver = Arc::new(std::sync::Mutex::new(receiver));
+        let check = receiver.clone();
+        let waker: rune::Waker = Arc::new(move || {
+            let error = check.lock().unwrap().try_recv().unwrap_err();
+            assert!(
+                matches!(error, mpsc::TryRecvError::Disconnected),
+                "the sender is gone before the wake"
+            );
+        });
+        let signal = WorkerSignal {
+            sender: Some(sender),
+            waker: Some(waker),
+        };
+        drop(signal);
+    }
+
+    #[test]
+    fn dropping_an_unspawned_signal_still_wakes() {
+        let (sender, receiver) = mpsc::channel::<Result<String, KlipyError>>();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        let waker: rune::Waker = Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        {
+            let _signal = WorkerSignal {
+                sender: Some(sender),
+                waker: Some(waker),
+            };
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1, "the failed spawn wakes");
+        assert!(
+            matches!(
+                receiver.try_recv().unwrap_err(),
+                mpsc::TryRecvError::Disconnected
+            ),
+            "the slot drains on the next frame"
+        );
+    }
 }

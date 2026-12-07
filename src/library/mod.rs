@@ -633,22 +633,29 @@ impl Library {
 
     /// Removes one variant and its file. The other variant of the same id survives.
     ///
-    /// The file goes first, then the manifest is saved, and only then is memory updated, so a
-    /// failure leaves the in-memory library unchanged. A file that is already missing counts as
+    /// The reduced manifest is saved first, then the file is removed; if the removal
+    /// fails the previous manifest is restored, so a failure leaves the entry, the
+    /// file, and the manifest unchanged. A file that is already missing counts as
     /// deleted.
     pub fn delete(&mut self, id: &str, kind: Kind) -> Result<bool, LibraryError> {
         let Some(entry) = self.manifest.find(id, kind).cloned() else {
             return Ok(false);
         };
         let path = self.dir.join(&entry.file);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(LibraryError::Io { path, source }),
-        }
         let mut next = self.manifest.clone();
         next.remove(id, kind);
         next.save(&self.manifest_path())?;
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                // The bytes are still on disk; put the entry back so the next
+                // startup does not treat them as an orphan. If the restore itself
+                // fails, bytes are still safe and the scan will re-adopt the file.
+                let _ = self.manifest.save(&self.manifest_path());
+                return Err(LibraryError::Io { path, source });
+            }
+        }
         self.manifest = next;
         Ok(true)
     }
@@ -695,7 +702,10 @@ impl Library {
             .any(|(other, entry)| {
                 other != index && entry.kind == kind && (entry.file == file || entry.id == new_id)
             });
-        if taken || (moves && self.dir.join(&file).exists()) {
+        // On Windows the filesystem is case-insensitive: `Cat.gif` and `cat.gif` are
+        // the same file, so a case-only rename of the same entry is allowed.
+        let case_only = moves && cfg!(windows) && old.file.to_lowercase() == file.to_lowercase();
+        if taken || (moves && !case_only && self.dir.join(&file).exists()) {
             return Err(RenameError::Taken(file));
         }
 
@@ -709,13 +719,35 @@ impl Library {
                     source,
                 })
             };
-            fs::hard_link(&from, &to).map_err(|source| match source.kind() {
-                io::ErrorKind::AlreadyExists => RenameError::Taken(file.clone()),
-                _ => failed(source),
-            })?;
-            if let Err(source) = fs::remove_file(&from) {
-                let _ = fs::remove_file(&to);
-                return Err(failed(source));
+            if case_only {
+                fs::rename(&from, &to).map_err(failed)?;
+            } else {
+                match fs::hard_link(&from, &to) {
+                    Ok(()) => {
+                        if let Err(source) = fs::remove_file(&from) {
+                            let _ = fs::remove_file(&to);
+                            return Err(failed(source));
+                        }
+                    }
+                    Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(RenameError::Taken(file.clone()));
+                    }
+                    Err(_source) => {
+                        // exFAT/FAT32 and most network shares have no hard links: fall
+                        // back to a direct move instead of refusing every rename. The
+                        // existence check above plus `Taken` mapping below keep the
+                        // no-replace promise up to a check-then-rename race.
+                        if self.dir.join(&file).exists() {
+                            return Err(RenameError::Taken(file.clone()));
+                        }
+                        fs::rename(&from, &to).map_err(|rename_source| {
+                            match rename_source.kind() {
+                                io::ErrorKind::AlreadyExists => RenameError::Taken(file.clone()),
+                                _ => failed(rename_source),
+                            }
+                        })?;
+                    }
+                }
             }
         }
         let mut next = self.manifest.clone();
@@ -778,25 +810,49 @@ pub fn safe_stem(id: &str) -> String {
     if id.is_empty() {
         return "media".to_string();
     }
-    if Path::new(id).file_name().and_then(|name| name.to_str()) == Some(id) {
-        return id.to_string();
-    }
-
-    let safe: String = id
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if safe.trim_matches('_').is_empty() {
-        "media".to_string()
+    #[cfg(windows)]
+    let id = id.trim_end_matches([' ', '.']);
+    let mut safe = if !id.is_empty()
+        && Path::new(id).file_name().and_then(|name| name.to_str()) == Some(id)
+        && (!cfg!(windows) || !id.chars().any(|c| c < ' ' || "<>:\"/\\|?*".contains(c)))
+    {
+        id.to_owned()
     } else {
-        safe
+        let safe: String = id
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if safe.trim_matches('_').is_empty() {
+            "media".to_owned()
+        } else {
+            safe
+        }
+    };
+    if cfg!(windows) {
+        // Device names are reserved even with a file extension.
+        let device = safe
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        if matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (device.starts_with("COM") || device.starts_with("LPT"))
+                && matches!(
+                    &device[3..],
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+        {
+            safe.insert(0, '_');
+        }
     }
+    safe
 }
 
 /// Media formats identified from magic bytes alone (no `magick`).
@@ -870,6 +926,22 @@ const URL_SET: &AsciiSet = &CONTROLS
 /// An absolute path as a percent-encoded `file://` URL.
 pub fn file_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    if matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(_))
+    ) {
+        let raw = raw.replace('\\', "/");
+        if let Some(unc) = raw.strip_prefix("//?/UNC/").or_else(|| {
+            (!raw.starts_with("//?/"))
+                .then(|| raw.strip_prefix("//"))
+                .flatten()
+        }) {
+            return format!("file://{}", utf8_percent_encode(unc, URL_SET));
+        }
+        let drive = raw.strip_prefix("//?/").unwrap_or(&raw);
+        return format!("file:///{}", utf8_percent_encode(drive, URL_SET));
+    }
     format!("file://{}", utf8_percent_encode(&raw, URL_SET))
 }
 
@@ -933,7 +1005,7 @@ mod tests {
         /// Every temp name this app writes ([`temp_path`], which `write_atomic` and the manifest
         /// use too) is stale exactly when another process wrote it.
         #[test]
-        fn temp_names_are_stale_only_for_another_process(label in "[^/\\p{C}]{0,12}") {
+        fn temp_names_are_stale_only_for_another_process(label in "[^/\\\\\\p{C}]{0,12}") {
             let me = std::process::id();
             let path = temp_path(Path::new("/library"), &label);
             let name = path.file_name().unwrap().to_string_lossy().into_owned();

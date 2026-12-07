@@ -148,11 +148,30 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// `~/.config/gif-search/config.toml` (the spec fixes this path, not XDG_CONFIG_HOME).
+/// The per-user config file, under roaming AppData on Windows.
 pub fn default_path() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(windows)]
+    if let Some(app_data) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+        return PathBuf::from(app_data)
+            .join("gif-search")
+            .join("config.toml");
+    }
+
+    let home = if cfg!(windows) {
+        let absolute = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .filter(|value| PathBuf::from(value).is_absolute())
+        };
+        absolute("HOME")
+            .or_else(|| absolute("USERPROFILE"))
+            .or_else(|| std::env::var_os("HOME").filter(|value| !value.is_empty()))
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+    } else {
+        std::env::var_os("HOME").filter(|value| !value.is_empty())
+    }
+    .map(PathBuf::from)
+    .unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("gif-search").join("config.toml")
 }
 
