@@ -116,9 +116,16 @@ fn default_path(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, Library
     if let Some(state) = env("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(state).join(DEFAULT_NAME));
     }
-    let home = env("HOME")
-        .filter(|value| !value.is_empty())
-        .ok_or(LibraryPathError::NoHome)?;
+    let home = if cfg!(windows) {
+        // A MSYS `/c/...` HOME is not a Windows-absolute path; treat it as missing
+        // here (USERPROFILE above already covered the normal case).
+        env("HOME")
+            .filter(|value| !value.is_empty())
+            .filter(|value| PathBuf::from(value).is_absolute())
+    } else {
+        env("HOME").filter(|value| !value.is_empty())
+    }
+    .ok_or(LibraryPathError::NoHome)?;
     Ok(PathBuf::from(home)
         .join(".local")
         .join("state")
@@ -138,16 +145,23 @@ fn expand(value: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, 
             rest.strip_prefix('/')
         };
         if let Some(relative) = relative {
-            let home = env("HOME")
-                .filter(|home| !home.is_empty())
-                .or_else(|| {
-                    if cfg!(windows) {
-                        env("USERPROFILE").filter(|home| !home.is_empty())
-                    } else {
-                        None
-                    }
-                })
-                .ok_or(LibraryPathError::NoHome)?;
+            let home = if cfg!(windows) {
+                // Git Bash/MSYS sets HOME to `/c/...`, which is root-relative but not
+                // absolute on Windows; prefer a Windows-absolute home so `~/Gifs`
+                // does not fail with "must be an absolute path".
+                let absolute = |name: &str| {
+                    env(name)
+                        .filter(|home| !home.is_empty())
+                        .filter(|home| PathBuf::from(home).is_absolute())
+                };
+                absolute("HOME")
+                    .or_else(|| absolute("USERPROFILE"))
+                    .or_else(|| env("HOME").filter(|home| !home.is_empty()))
+                    .or_else(|| env("USERPROFILE").filter(|home| !home.is_empty()))
+            } else {
+                env("HOME").filter(|home| !home.is_empty())
+            }
+            .ok_or(LibraryPathError::NoHome)?;
             return Ok(PathBuf::from(home).join(relative));
         }
     }

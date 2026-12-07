@@ -16,6 +16,7 @@ ureq = "2"
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.7", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 proptest = "1"

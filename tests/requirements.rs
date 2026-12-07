@@ -196,3 +196,18 @@ fn windows_finds_magick_exe_without_an_external_clipboard_tool() {
     );
     assert_eq!(names(&environment), Vec::<String>::new());
 }
+
+#[test]
+fn windows_treats_a_backslash_path_as_direct() {
+    let environment = Env {
+        os: Os::Windows,
+        session: Session::X11,
+        path: vec![PathBuf::from("/usr/bin")],
+        is_executable: Box::new(|path| path == Path::new("sub\\magick.exe")),
+    };
+
+    assert_eq!(
+        environment.find("sub\\magick"),
+        Some(PathBuf::from("sub\\magick.exe"))
+    );
+}

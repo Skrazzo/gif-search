@@ -41,11 +41,15 @@ pub trait Clipboard {
     fn copy_file(&self, path: &Path) -> Result<(), ClipboardError>;
 }
 
+/// The Windows file-drop backend: copies one path, returning an error message on failure.
+pub type WindowsCopy = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
 /// The platform clipboard, spawning an injected runner.
 pub struct SystemClipboard {
     os: Os,
     session: Session,
     runner: Arc<dyn CommandRunner + Send + Sync>,
+    windows_copy: Option<WindowsCopy>,
 }
 
 impl SystemClipboard {
@@ -54,6 +58,22 @@ impl SystemClipboard {
             os,
             session,
             runner,
+            windows_copy: None,
+        }
+    }
+
+    /// Injects the Windows file-drop backend, so tests never touch the real clipboard.
+    pub fn with_windows_copy(
+        os: Os,
+        session: Session,
+        runner: Arc<dyn CommandRunner + Send + Sync>,
+        copy: WindowsCopy,
+    ) -> Self {
+        Self {
+            os,
+            session,
+            runner,
+            windows_copy: Some(copy),
         }
     }
 
@@ -76,6 +96,9 @@ impl Clipboard for SystemClipboard {
         match self.os {
             Os::Windows => {
                 let tool = "Windows clipboard".to_owned();
+                if let Some(copy) = &self.windows_copy {
+                    return copy(path).map_err(|message| ClipboardError::Failed { tool, message });
+                }
                 #[cfg(windows)]
                 {
                     arboard::Clipboard::new()

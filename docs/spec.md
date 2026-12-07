@@ -15,14 +15,19 @@ Source of truth for the Rust rewrite. The original Python/PySide6 app in the mai
 Target platforms are Windows, macOS and Linux (Wayland and X11).
 
 Done means every checkbox below is satisfied, `just lint` and `just test` pass, and
-`just install` produces a working `gif` command on each target platform, a desktop entry on
+`just install` produces a working `gif` command on each target platform (on Windows it
+installs `gif.exe` under `%LOCALAPPDATA%\Programs\gif-search`; add that directory to your
+user `PATH` to run it from any terminal), a desktop entry on
 Linux and an app bundle on macOS.
 
 ## Terms
 
 - **Library** — the persistent local media directory and its `manifest.json`. Default
   `$XDG_STATE_HOME/gif-search` (`~/.local/state/gif-search`) on Linux and macOS,
-  and `%LOCALAPPDATA%\gif-search\library` on Windows, overridable with
+  and `%LOCALAPPDATA%\gif-search\library` on Windows (falling back to
+  `%USERPROFILE%\AppData\Local\gif-search\library` when `%LOCALAPPDATA%` is empty or
+  unset; when both are missing, `XDG_STATE_HOME` then a Windows-absolute `HOME`
+  applies, otherwise startup reports no home directory), overridable with
   `library_path` in the config. Previously called the cache; the code module may still be
   named `library`.
 - **Home screen** — the grid of library items, shown at launch.
@@ -48,7 +53,7 @@ Linux and an app bundle on macOS.
 
 ### Startup requirements
 
-- [x] ImageMagick is a hard requirement; copy compression and import compression depend on it. The app finds `magick` on `PATH`, and on macOS also in `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`, because a Finder-launched bundle does not inherit the shell's `PATH`. The same lookup is used when spawning `magick`, so detection and execution cannot disagree.
+- [x] ImageMagick is a hard requirement; copy compression and import compression depend on it. The app finds `magick` on `PATH` (on Windows `magick` resolves to `magick.exe`), and on macOS also in `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`, because a Finder-launched bundle does not inherit the shell's `PATH`. A tool path containing `/` (or `\` on Windows) is checked directly instead of searching `PATH`. The same lookup is used when spawning `magick`, so detection and execution cannot disagree.
 - [x] A clipboard tool is a hard requirement and is checked at startup, not at first copy:
   - Wayland: `wl-copy`;
   - X11: `xclip` or `xsel`;
@@ -58,11 +63,11 @@ Linux and an app bundle on macOS.
 
 ## Configuration
 
-- [x] Config file lives at `~/.config/gif-search/config.toml` on Linux and macOS and at `%APPDATA%\gif-search\config.toml` on Windows.
+- [x] Config file lives at `~/.config/gif-search/config.toml` on Linux and macOS and at `%APPDATA%\gif-search\config.toml` on Windows. An empty or unset `%APPDATA%` falls back to a Windows-absolute `HOME`, then a Windows-absolute `%USERPROFILE%` (a MSYS-style `/c/...` `HOME` is ignored in favour of `%USERPROFILE%`).
 - [x] `api_key` setting; the `KLIPY_API_KEY` environment variable takes precedence and is never written back to the file.
 - [x] `per_page` setting, default 24, clamped to 8–50 (Klipy's API minimum and maximum).
 - [x] `grid_min_side` sets the minimum thumbnail cell side in logical pixels for all grids and accepts a positive integer. When absent, startup seeds 250 logical pixels at a primary display height of 1440 logical pixels, scaled proportionally and rounded to the nearest positive integer. Display height is physical height divided by display scale. If there is no primary designation, use the first display. If no usable display height is reported, seed 198. Saved values are preserved across display changes. An older `grid_columns` setting migrates to the matching thumbnail size at the default window width.
-- [x] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected.
+- [x] `library_path` setting (optional): the directory that holds saved media and `manifest.json`. Accepts an absolute path or a leading `~`/`$HOME`; relative paths are rejected. On Windows `\` works as a separator after the prefix — in hand-edited TOML use a single-quoted literal string (`'~\Pictures\Gifs'`) or forward slashes, since `"\P"` is not a valid basic-string escape. A missing, empty, or non-Windows-absolute `HOME` (e.g. a MSYS `/c/...` value) falls back to `%USERPROFILE%`.
 - [x] `library_path` is not seeded into the file; when the key is absent the platform default described under [Terms](#terms) is used. This is the only setting exempt from the fill-in-missing-keys rule.
 - [x] A `library_path` that is relative, points at an existing file, cannot be created, or exists but is not writable produces a blocking error modal naming the path; the app does not fall back to the default silently.
 - [x] `focus_search_on_startup` setting (default `false`), seeded into the file. When `true`, launch focuses the search box instead of the grid.
@@ -177,7 +182,7 @@ quit = "esc"
 
 ## Window, layout, and theme
 
-- [x] Single window titled `gif-search`, default size 1056×720. On macOS the native titlebar controls are hidden, with no extra gap above the header; the header itself is the window's drag handle.
+- [x] Single window titled `gif-search`, default size 1056×720. On macOS and Windows the caption controls are hidden and the header acts as the drag handle. On Windows the window opens centered in the work area of the monitor under the pointer.
 - [x] Layout: header on top, results grid in the middle, footer pinned to the bottom.
 - [x] The header is one row: the search box, with a back button to its left in search mode and on the import screen (which shows the title `Import files` in place of the search box). The search box has no fill and no border; a 1 px divider in the `border` colour spans the window under the header.
 - [x] The back arrow sits on the same text line as the search text or title beside it (shared baseline).
@@ -269,7 +274,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [x] Manifest records recency order plus id, title, thumbnail dimensions (0 for imported files), media type, and `compression_failed` (true when compression ran but the original was kept; false or absent otherwise, so older manifests still load).
 - [x] Manifest writes are atomic so a crash cannot truncate it.
 - [x] GIF and WebP variants of the same id are independent entries.
-- [x] Filenames are sanitised so remote ids cannot escape the library directory; imported basenames (spaces, punctuation) are preserved. Leading dots are dropped, so no name (an import, a rename) becomes a hidden file the scan would ignore.
+- [x] Filenames are sanitised so remote ids cannot escape the library directory; imported basenames (spaces, punctuation) are preserved. Leading dots are dropped, so no name (an import, a rename) becomes a hidden file the scan would ignore. On Windows, trailing spaces and dots are trimmed, `< > : " / \ | ? *` and control characters become `_`, and reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, case-insensitive, before any extension) gain a leading `_`.
 - [x] GIFs over 500 KiB are re-encoded with ImageMagick to 380 px max width, 128 colours, no dither, 5% fuzz, optimised layers. When the best result so far is still over 1.5 MiB (including when the first pass errored, timed out, or was empty or not smaller, so the best so far is the original), a second pass re-encodes the original (not the first result) to 280 px, 64 colours, 10% fuzz, with the same other settings and its own timeout. Compression runs on first save only.
 - [x] A pass result counts only when it is non-empty and smaller than the original; the smallest one is kept. When no pass beats the original (`magick` errors, times out, or produces a larger/empty file), the original bytes are kept and the entry gets `compression_failed`, so it is not retried. GIFs at or under 500 KiB, imports with "Compress GIFs" unchecked, and non-GIF media never get it.
 - [x] Library items load as local `file://` URLs, most recent first.
@@ -314,7 +319,7 @@ Bindings are configurable; defaults are Enter / Ctrl+Enter / Shift+Enter / Ctrl+
 - [x] `rename` (default Ctrl+R) on a library item opens a modal with a single-line input holding the item's current name, selected, and a "Save" button. It uses the shared modal component.
 - [x] Enter or "Save" renames; Escape closes the modal and changes nothing.
 - [x] Renaming changes the title and the file on disk (`<name>.<ext>`, sanitised like any other library filename). An imported item's id follows the new name; a Klipy item keeps its id, so it is still recognised as already saved.
-- [x] A blank name, or a name another file of the same type already has, keeps the modal open with the reason shown; nothing is overwritten, not even a file that appears on disk during the rename. An unchanged name just closes the modal.
+- [x] A blank name, or a name another file of the same type already has, keeps the modal open with the reason shown; nothing is overwritten, not even a file that appears on disk during the rename. On Windows a rename that only changes letter case is allowed, and on filesystems without hard links (exFAT/FAT32, most network shares) the move falls back to a direct rename. If the move or manifest save fails, the file is rolled back and everything is left unchanged; if the rollback itself fails, the bytes stay on disk and the next startup scan re-adopts them. An unchanged name just closes the modal.
 - [x] After a rename the home grid refreshes with the item in the same position and still selected; the recency order and any active filter are unchanged.
 - [x] On a search result, renaming is refused with `Can only rename library items` for 1.5 seconds.
 - [x] Renaming affects only the selected media variant, not the other GIF/WebP entry.

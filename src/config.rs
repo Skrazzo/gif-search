@@ -157,17 +157,21 @@ pub fn default_path() -> PathBuf {
             .join("config.toml");
     }
 
-    let home = std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            if cfg!(windows) {
-                std::env::var_os("USERPROFILE")
-            } else {
-                None
-            }
-        })
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let home = if cfg!(windows) {
+        let absolute = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .filter(|value| PathBuf::from(value).is_absolute())
+        };
+        absolute("HOME")
+            .or_else(|| absolute("USERPROFILE"))
+            .or_else(|| std::env::var_os("HOME").filter(|value| !value.is_empty()))
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+    } else {
+        std::env::var_os("HOME").filter(|value| !value.is_empty())
+    }
+    .map(PathBuf::from)
+    .unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("gif-search").join("config.toml")
 }
 

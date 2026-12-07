@@ -1178,6 +1178,7 @@ dependencies = [
  "tempfile",
  "toml_edit 0.22.27",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

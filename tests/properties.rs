@@ -175,9 +175,15 @@ proptest! {
     }
 
     /// The clipboard's `text/uri-list` line: one line, and it decodes back to the exact path.
+    /// Drive-prefixed paths (`A:`) take the Windows `file_url` branch covered by
+    /// `windows_file_urls_support_drive_and_network_paths`; skip them here.
     #[test]
     fn file_urls_are_one_line_and_decode_to_the_path(name in "\\PC{1,20}|[\\n\\r\\t #?%&;$\"'<>`{}]{1,8}") {
         let path = Path::new("/library").join(&name);
+        prop_assume!(!matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_))
+        ));
         let url = library::file_url(&path);
         prop_assert!(!url.chars().any(|c| c.is_control() || c.is_whitespace()), "{url:?}");
         let decoded = percent_decode_str(url.strip_prefix("file://").unwrap()).decode_utf8().unwrap().into_owned();

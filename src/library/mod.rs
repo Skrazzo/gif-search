@@ -695,7 +695,10 @@ impl Library {
             .any(|(other, entry)| {
                 other != index && entry.kind == kind && (entry.file == file || entry.id == new_id)
             });
-        if taken || (moves && self.dir.join(&file).exists()) {
+        // On Windows the filesystem is case-insensitive: `Cat.gif` and `cat.gif` are
+        // the same file, so a case-only rename of the same entry is allowed.
+        let case_only = moves && cfg!(windows) && old.file.to_lowercase() == file.to_lowercase();
+        if taken || (moves && !case_only && self.dir.join(&file).exists()) {
             return Err(RenameError::Taken(file));
         }
 
@@ -709,13 +712,35 @@ impl Library {
                     source,
                 })
             };
-            fs::hard_link(&from, &to).map_err(|source| match source.kind() {
-                io::ErrorKind::AlreadyExists => RenameError::Taken(file.clone()),
-                _ => failed(source),
-            })?;
-            if let Err(source) = fs::remove_file(&from) {
-                let _ = fs::remove_file(&to);
-                return Err(failed(source));
+            if case_only {
+                fs::rename(&from, &to).map_err(failed)?;
+            } else {
+                match fs::hard_link(&from, &to) {
+                    Ok(()) => {
+                        if let Err(source) = fs::remove_file(&from) {
+                            let _ = fs::remove_file(&to);
+                            return Err(failed(source));
+                        }
+                    }
+                    Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+                        return Err(RenameError::Taken(file.clone()));
+                    }
+                    Err(_source) => {
+                        // exFAT/FAT32 and most network shares have no hard links: fall
+                        // back to a direct move instead of refusing every rename. The
+                        // existence check above plus `Taken` mapping below keep the
+                        // no-replace promise up to a check-then-rename race.
+                        if self.dir.join(&file).exists() {
+                            return Err(RenameError::Taken(file.clone()));
+                        }
+                        fs::rename(&from, &to).map_err(|rename_source| {
+                            match rename_source.kind() {
+                                io::ErrorKind::AlreadyExists => RenameError::Taken(file.clone()),
+                                _ => failed(rename_source),
+                            }
+                        })?;
+                    }
+                }
             }
         }
         let mut next = self.manifest.clone();

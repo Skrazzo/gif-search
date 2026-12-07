@@ -202,6 +202,9 @@ One integration test file per area, named after the area (`tests/config.rs`,
 - Unwritable-directory tests chmod to `0o555` and restore `0o755` before the tempdir drops.
   Writability is probed by creating a file, so `0o575` (others may write, the owner may not) is
   refused too; these tests assume a non-root user, as root bypasses mode bits.
+  On Windows chmod does not block deletion, so failure tests hold the target open with
+  `OpenOptions::new().read(true).share_mode(0)` (no `FILE_SHARE_DELETE`) for the call,
+  then drop the handle before asserting bytes; `set_readonly` does not stop `remove_file`.
 
 ## Manifest tests (`tests/manifest.rs`)
 
@@ -517,8 +520,12 @@ One integration test file per area, named after the area (`tests/config.rs`,
 ## Clipboard and runner tests (`tests/clipboard.rs`)
 
 - `command::CommandRunner` is the only process boundary. A fake records `(program, argv, stdin)`
-  and returns queued `CommandError`s; no test runs `wl-copy`, `xclip`, `xsel`, `osascript` or
-  `magick`.
+  and returns queued `CommandError`s; no test runs `wl-copy`, `xclip`, `xsel`, `osascript`,
+  `magick`, or the real Windows clipboard.
+- Windows file-drop goes through `SystemClipboard::with_windows_copy` (`WindowsCopy`); the
+  `#[cfg(not(windows))]` test proves the no-backend `Missing`, the injected tests prove the
+  call and the `Failed` mapping. The two-line `arboard` call itself is manual, like the Mac
+  Spotlight/paste checks.
 - Assert the exact argv and stdin bytes. Build the expected URI with `library::file_url(&path)`,
   not a copied literal, and check a hostile filename (`#?&;$ "'` and a newline) still yields one
   trailing newline and the fixed argv.
@@ -650,6 +657,7 @@ is how a manual pass is repeatable:
   `500 KiB` for compression; `pixel.png`/`pixel.jpg` for first-frame WebP). The test suite
   still never runs `magick`.
 
+Test the Import file picker with `Runtime::resolve_file_dialog_files` after pressing Browse.
 Test the Settings folder picker with `Runtime::resolve_file_dialog` after pressing Browse.
 Assert the config-folder button's queued request with `Runtime::take_path_requests`.
 Advance a frame to deliver the answer before pressing Save. Use a temporary config and folder.
@@ -725,3 +733,6 @@ it has no external dependencies.
 - `El::fill` takes a `Color`, not a string, so a fake `.fill("#ff0000")` will not compile;
   to verify the linter manually, insert `let _leak = "#ff0000";` into `src/app.rs`, run
   `cargo test --test no_hardcoded_colors`, then remove it.
+
+Use a fake transport that supplies an owned `GifSource::background` to exercise the network
+workers and drive frames until their results land.

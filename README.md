@@ -25,6 +25,7 @@ desktop entry or app bundle created by the install.
 
 Run `gif`, or `gif cats` to search straight away. On first launch the app asks for your API key
 and saves it to the config; setting `KLIPY_API_KEY` in the environment works too and wins.
+On Windows, use `gif --version | Out-Host` in PowerShell to read the version from the GUI executable.
 
 ## Configuration
 

@@ -1626,7 +1626,7 @@ fn header(colors: crate::theme::Palette, back: bool, content: El) -> El {
         .py(8.0)
         .gap(8.0)
         .center_y()
-        // The header is the drag handle now that macOS hides the titlebar controls.
+        // The header is the drag handle when caption controls are hidden.
         .window_drag();
     if back {
         row = row.child(back_button(colors));
